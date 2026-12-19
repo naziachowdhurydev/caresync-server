@@ -85,3 +85,11 @@ adminRouter.patch(
     sendResponse({ res, statusCode: 200, message: "Doctor verification updated successfully", data: doctor });
   }),
 );
+
+adminRouter.get(
+  "/transactions",
+  asyncHandler(async (_req, res) => {
+    const data = await PaymentModel.find().sort({ createdAt: -1 }).lean();
+    sendResponse({ res, statusCode: 200, message: "Transactions retrieved successfully", data });
+  }),
+);

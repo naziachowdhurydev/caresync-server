@@ -10,6 +10,7 @@ import { userRouter } from "./modules/users/user.routes";
 import { contactRouter } from "./modules/contact/contact.routes";
 import { slotRouter } from "./modules/slots/slot.routes";
 import { appointmentRouter } from "./modules/appointments/appointment.routes";
+import { aiRouter } from "./modules/ai/ai.routes";
 
 function passwordComplexityGuard(req: Request, res: Response, next: NextFunction): void {
   if (req.path === "/sign-up/email" && req.method === "POST") {
@@ -72,6 +73,7 @@ export function createApp(auth: AuthInstance): Application {
   app.use("/api/doctors", doctorRouter);
   app.use("/api/slots", slotRouter);
   app.use("/api/appointments", appointmentRouter);
+  app.use("/api/ai", aiRouter);
   app.use("/api/contact", contactRouter);
 
   app.use(notFoundHandler);

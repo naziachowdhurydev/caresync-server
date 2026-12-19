@@ -1,7 +1,7 @@
 import { Request, Response } from "express";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { sendResponse } from "../../utils/sendResponse";
-import { getDoctorById, getDoctorByUserId, listDoctors } from "./doctor.service";
+import { getDoctorById, getDoctorByUserId, listDoctors, upsertMyDoctorProfile } from "./doctor.service";
 import { AuthenticatedRequest } from "../../types";
 
 export const getDoctors = asyncHandler(async (req: Request, res: Response) => {
@@ -23,4 +23,12 @@ export const getDoctor = asyncHandler(async (req: Request, res: Response) => {
 export const getMyDoctorProfile = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   const data = await getDoctorByUserId(req.user!.id);
   sendResponse({ res, statusCode: 200, message: "Doctor profile retrieved successfully", data });
+});
+
+export const upsertMyDoctorProfileHandler = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const data = await upsertMyDoctorProfile(
+    { id: req.user!.id, email: req.user!.email, name: req.user!.name, image: req.user!.image },
+    req.body,
+  );
+  sendResponse({ res, statusCode: 200, message: "Doctor profile saved successfully", data });
 });

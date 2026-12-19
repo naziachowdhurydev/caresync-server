@@ -104,3 +104,62 @@ export async function getDoctorByUserId(userId: string) {
   if (!doctor) throw new ApiError(404, "Doctor profile not found.");
   return doctor;
 }
+
+export interface UpsertDoctorProfilePayload {
+  name: string;
+  departmentId: string;
+  specialties?: string[];
+  qualifications?: string[];
+  experienceYears: number;
+  medicalLicenseNumber: string;
+  consultationFee: number;
+  clinicAffiliation?: string;
+  location: string;
+  consultationModes?: Array<"ONLINE" | "IN_PERSON">;
+  bio?: string;
+  image?: string;
+}
+
+export async function upsertMyDoctorProfile(user: { id: string; email: string; name: string; image?: string | null }, payload: UpsertDoctorProfilePayload) {
+  const department = await DepartmentModel.findById(payload.departmentId).lean();
+  if (!department) throw new ApiError(400, "Invalid department.");
+
+  const update = {
+    userId: user.id,
+    name: payload.name?.trim() || user.name,
+    email: user.email,
+    image: payload.image?.trim() || user.image || undefined,
+    departmentId: department._id,
+    departmentName: department.name,
+    specialties: (payload.specialties ?? []).filter(Boolean),
+    qualifications: (payload.qualifications ?? []).filter(Boolean),
+    experienceYears: Number(payload.experienceYears ?? 0),
+    medicalLicenseNumber: payload.medicalLicenseNumber?.trim(),
+    consultationFee: Number(payload.consultationFee ?? 0),
+    clinicAffiliation: payload.clinicAffiliation?.trim() || undefined,
+    location: payload.location?.trim(),
+    consultationModes: payload.consultationModes?.length ? payload.consultationModes : ["ONLINE"],
+    bio: payload.bio?.trim() || undefined,
+  };
+
+  if (!update.medicalLicenseNumber || !update.location || Number.isNaN(update.consultationFee)) {
+    throw new ApiError(400, "Please provide license number, location, and consultation fee.");
+  }
+
+  const existing = await DoctorModel.findOne({ userId: user.id });
+  if (existing) {
+    Object.assign(existing, update);
+    // keep verification status unless admin changed it
+    await existing.save();
+    return existing.toObject();
+  }
+
+  const created = await DoctorModel.create({
+    ...update,
+    verificationStatus: "PENDING",
+    ratingAverage: 0,
+    ratingCount: 0,
+    isFeatured: false,
+  });
+  return created.toObject();
+}

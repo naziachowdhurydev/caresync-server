@@ -1,4 +1,4 @@
-import { Schema, model, models } from "mongoose";
+import { Schema, model, models , Model } from "mongoose";
 
 export interface DepartmentDocument {
   name: string;
@@ -23,5 +23,4 @@ const departmentSchema = new Schema<DepartmentDocument>(
   { timestamps: true },
 );
 
-export const DepartmentModel =
-  models.Department || model<DepartmentDocument>("Department", departmentSchema);
+export const DepartmentModel: Model<DepartmentDocument> = (models.Department as Model<DepartmentDocument>) || model<DepartmentDocument>("Department", departmentSchema);

@@ -1,4 +1,4 @@
-import { Schema, model, models, Types } from "mongoose";
+import { Schema, model, models, Types , Model } from "mongoose";
 
 export interface AppointmentDocument {
   patientId: string;
@@ -65,5 +65,4 @@ appointmentSchema.index(
 appointmentSchema.index({ patientId: 1, createdAt: -1 });
 appointmentSchema.index({ doctorUserId: 1, appointmentDate: 1, startTime: 1 });
 
-export const AppointmentModel =
-  models.Appointment || model<AppointmentDocument>("Appointment", appointmentSchema);
+export const AppointmentModel: Model<AppointmentDocument> = (models.Appointment as Model<AppointmentDocument>) || model<AppointmentDocument>("Appointment", appointmentSchema);

@@ -1,4 +1,4 @@
-import { Schema, model, models, Types } from "mongoose";
+import { Schema, model, models, Types , Model } from "mongoose";
 
 export interface PrescriptionDocument {
   appointmentId: Types.ObjectId;
@@ -38,5 +38,4 @@ const prescriptionSchema = new Schema<PrescriptionDocument>(
   { timestamps: true },
 );
 
-export const PrescriptionModel =
-  models.Prescription || model<PrescriptionDocument>("Prescription", prescriptionSchema);
+export const PrescriptionModel: Model<PrescriptionDocument> = (models.Prescription as Model<PrescriptionDocument>) || model<PrescriptionDocument>("Prescription", prescriptionSchema);

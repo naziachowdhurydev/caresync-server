@@ -4,6 +4,10 @@ import { toNodeHandler } from "better-auth/node";
 import { AuthInstance } from "./config/auth";
 import { env } from "./config/env";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler";
+import { departmentRouter } from "./modules/departments/department.routes";
+import { doctorRouter } from "./modules/doctors/doctor.routes";
+import { userRouter } from "./modules/users/user.routes";
+import { contactRouter } from "./modules/contact/contact.routes";
 
 function passwordComplexityGuard(req: Request, res: Response, next: NextFunction): void {
   if (req.path === "/sign-up/email" && req.method === "POST") {
@@ -60,6 +64,11 @@ export function createApp(auth: AuthInstance): Application {
       },
     });
   });
+
+  app.use("/api/users", userRouter);
+  app.use("/api/departments", departmentRouter);
+  app.use("/api/doctors", doctorRouter);
+  app.use("/api/contact", contactRouter);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

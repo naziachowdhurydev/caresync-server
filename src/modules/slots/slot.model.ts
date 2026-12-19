@@ -1,4 +1,4 @@
-import { Schema, model, models, Types } from "mongoose";
+import { Schema, model, models, Types , Model } from "mongoose";
 
 export interface SlotDocument {
   doctorId: Types.ObjectId;
@@ -32,4 +32,4 @@ const slotSchema = new Schema<SlotDocument>(
 slotSchema.index({ doctorId: 1, date: 1, startTime: 1, endTime: 1, consultationMode: 1 }, { unique: true });
 slotSchema.index({ doctorId: 1, date: 1, isBooked: 1, isActive: 1 });
 
-export const SlotModel = models.Slot || model<SlotDocument>("Slot", slotSchema);
+export const SlotModel: Model<SlotDocument> = (models.Slot as Model<SlotDocument>) || model<SlotDocument>("Slot", slotSchema);

@@ -1,4 +1,4 @@
-import { Schema, model, models, Types } from "mongoose";
+import { Schema, model, models, Types , Model } from "mongoose";
 
 export interface PaymentDocument {
   appointmentId: Types.ObjectId;
@@ -37,4 +37,4 @@ const paymentSchema = new Schema<PaymentDocument>(
   { timestamps: true },
 );
 
-export const PaymentModel = models.Payment || model<PaymentDocument>("Payment", paymentSchema);
+export const PaymentModel: Model<PaymentDocument> = (models.Payment as Model<PaymentDocument>) || model<PaymentDocument>("Payment", paymentSchema);

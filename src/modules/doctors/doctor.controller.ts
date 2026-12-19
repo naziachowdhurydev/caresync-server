@@ -1,0 +1,26 @@
+import { Request, Response } from "express";
+import { asyncHandler } from "../../utils/asyncHandler";
+import { sendResponse } from "../../utils/sendResponse";
+import { getDoctorById, getDoctorByUserId, listDoctors } from "./doctor.service";
+import { AuthenticatedRequest } from "../../types";
+
+export const getDoctors = asyncHandler(async (req: Request, res: Response) => {
+  const result = await listDoctors(req.query as Record<string, string>);
+  sendResponse({
+    res,
+    statusCode: 200,
+    message: "Doctors retrieved successfully",
+    data: result.data,
+    meta: result.meta,
+  });
+});
+
+export const getDoctor = asyncHandler(async (req: Request, res: Response) => {
+  const data = await getDoctorById(req.params.id);
+  sendResponse({ res, statusCode: 200, message: "Doctor retrieved successfully", data });
+});
+
+export const getMyDoctorProfile = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const data = await getDoctorByUserId(req.user!.id);
+  sendResponse({ res, statusCode: 200, message: "Doctor profile retrieved successfully", data });
+});

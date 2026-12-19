@@ -1,11 +1,13 @@
 import { createApp } from "./app";
+import { getAuth } from "./config/auth";
 import { connectDatabase } from "./config/db";
 import { env } from "./config/env";
 
 async function bootstrap(): Promise<void> {
   try {
     await connectDatabase(env.mongoUri);
-    const app = createApp();
+    const auth = getAuth();
+    const app = createApp(auth);
 
     app.listen(env.port, () => {
       console.log(`CareSync server listening on port ${env.port}`);

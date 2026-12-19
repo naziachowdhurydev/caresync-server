@@ -1,9 +1,38 @@
 import cors from "cors";
-import express, { Application } from "express";
+import express, { Application, NextFunction, Request, Response } from "express";
+import { toNodeHandler } from "better-auth/node";
+import { AuthInstance } from "./config/auth";
 import { env } from "./config/env";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler";
 
-export function createApp(): Application {
+function passwordComplexityGuard(req: Request, res: Response, next: NextFunction): void {
+  if (req.path === "/sign-up/email" && req.method === "POST") {
+    const password = typeof req.body?.password === "string" ? req.body.password : "";
+    const hasUpper = /[A-Z]/.test(password);
+    const hasLower = /[a-z]/.test(password);
+    const hasMinLength = password.length >= 6;
+    if (!hasUpper || !hasLower || !hasMinLength) {
+      res.status(400).json({
+        success: false,
+        message:
+          "Password must be at least 6 characters and include one uppercase and one lowercase letter.",
+      });
+      return;
+    }
+
+    const role = req.body?.role;
+    if (role !== undefined && role !== "USER" && role !== "OPERATOR") {
+      res.status(400).json({
+        success: false,
+        message: "Role must be USER or OPERATOR.",
+      });
+      return;
+    }
+  }
+  next();
+}
+
+export function createApp(auth: AuthInstance): Application {
   const app = express();
 
   app.use(
@@ -12,6 +41,12 @@ export function createApp(): Application {
       credentials: true,
     }),
   );
+
+  // Parse JSON for auth routes so we can enforce password/role rules, then hand off to Better Auth.
+  app.use("/api/auth", express.json());
+  app.use("/api/auth", passwordComplexityGuard);
+  app.all("/api/auth/*", toNodeHandler(auth));
+
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
 

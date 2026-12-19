@@ -1,0 +1,64 @@
+import { Schema, model, models, Types } from "mongoose";
+
+export interface DoctorDocument {
+  userId: string;
+  name: string;
+  email: string;
+  image?: string;
+  departmentId: Types.ObjectId;
+  departmentName: string;
+  specialties: string[];
+  qualifications: string[];
+  experienceYears: number;
+  medicalLicenseNumber: string;
+  consultationFee: number;
+  clinicAffiliation?: string;
+  location: string;
+  consultationModes: Array<"ONLINE" | "IN_PERSON">;
+  bio?: string;
+  ratingAverage: number;
+  ratingCount: number;
+  verificationStatus: "PENDING" | "APPROVED" | "REJECTED" | "SUSPENDED";
+  isFeatured: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const doctorSchema = new Schema<DoctorDocument>(
+  {
+    userId: { type: String, required: true, unique: true, index: true },
+    name: { type: String, required: true, trim: true },
+    email: { type: String, required: true, lowercase: true, trim: true },
+    image: { type: String },
+    departmentId: { type: Schema.Types.ObjectId, ref: "Department", required: true, index: true },
+    departmentName: { type: String, required: true },
+    specialties: { type: [String], default: [] },
+    qualifications: { type: [String], default: [] },
+    experienceYears: { type: Number, required: true, min: 0 },
+    medicalLicenseNumber: { type: String, required: true },
+    consultationFee: { type: Number, required: true, min: 0 },
+    clinicAffiliation: { type: String },
+    location: { type: String, required: true },
+    consultationModes: {
+      type: [String],
+      enum: ["ONLINE", "IN_PERSON"],
+      default: ["ONLINE", "IN_PERSON"],
+    },
+    bio: { type: String },
+    ratingAverage: { type: Number, default: 0, min: 0, max: 5 },
+    ratingCount: { type: Number, default: 0, min: 0 },
+    verificationStatus: {
+      type: String,
+      enum: ["PENDING", "APPROVED", "REJECTED", "SUSPENDED"],
+      default: "PENDING",
+      index: true,
+    },
+    isFeatured: { type: Boolean, default: false },
+  },
+  { timestamps: true },
+);
+
+doctorSchema.index({ name: "text", departmentName: "text", location: "text", specialties: "text" });
+doctorSchema.index({ departmentId: 1, consultationFee: 1, ratingAverage: -1 });
+
+export const DoctorModel = models.Doctor || model<DoctorDocument>("Doctor", doctorSchema);

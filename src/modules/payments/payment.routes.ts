@@ -139,9 +139,55 @@ async function markPayment(reqBody: unknown, status: "PAID" | "FAILED" | "CANCEL
   return { payment, appointment };
 }
 
+async function verifySslCommerzPayment(payment: { transactionId: string; amount: number }, valId: string) {
+  if (!env.sslcommerzStoreId || !env.sslcommerzStorePassword) {
+    throw new ApiError(400, "SSLCommerz credentials are not configured.");
+  }
+
+  const baseUrl = env.sslcommerzIsLive
+    ? "https://securepay.sslcommerz.com/validator/api/validationserverAPI.php"
+    : "https://sandbox.sslcommerz.com/validator/api/validationserverAPI.php";
+  const params = new URLSearchParams({
+    val_id: valId,
+    store_id: env.sslcommerzStoreId,
+    store_passwd: env.sslcommerzStorePassword,
+    format: "json",
+  });
+
+  const response = await fetch(`${baseUrl}?${params.toString()}`);
+  const result = await response.json() as {
+    status?: string;
+    tran_id?: string;
+    amount?: string;
+    currency?: string;
+  };
+
+  if (
+    result.status !== "VALID" &&
+    result.status !== "VALIDATED"
+  ) {
+    throw new ApiError(400, "SSLCommerz payment validation failed.");
+  }
+  if (result.tran_id !== payment.transactionId) {
+    throw new ApiError(400, "SSLCommerz transaction ID mismatch.");
+  }
+  if (Number(result.amount) !== payment.amount) {
+    throw new ApiError(400, "SSLCommerz payment amount mismatch.");
+  }
+}
+
 paymentRouter.post(
   "/success",
   asyncHandler(async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, string>;
+    const valId = body.val_id;
+    if (valId) {
+      const payment = await PaymentModel.findOne({ transactionId: body.tran_id });
+      if (!payment) throw new ApiError(404, "Payment record not found.");
+      await verifySslCommerzPayment(payment, valId);
+    } else if (env.sslcommerzStoreId && env.sslcommerzStorePassword) {
+      throw new ApiError(400, "SSLCommerz validation ID is missing.");
+    }
     const { payment } = await markPayment(req.body, "PAID");
     res.redirect(`${env.clientUrl}/dashboard/patient?payment=success&transactionId=${encodeURIComponent(payment.transactionId)}`);
   }),

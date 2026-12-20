@@ -45,12 +45,62 @@ function passwordComplexityGuard(req: Request, res: Response, next: NextFunction
   next();
 }
 
+function securityHeaders(_req: Request, res: Response, next: NextFunction): void {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader("X-XSS-Protection", "0");
+  next();
+}
+
+const sensitiveRequestCounts = new Map<string, { count: number; resetAt: number }>();
+
+function sensitiveRateLimit(req: Request, res: Response, next: NextFunction): void {
+  if (!["/api/auth", "/api/payments", "/api/ai"].some((prefix) => req.path.startsWith(prefix))) {
+    next();
+    return;
+  }
+
+  const now = Date.now();
+  const key = `${req.ip}:${req.path}`;
+  const current = sensitiveRequestCounts.get(key);
+  if (!current || current.resetAt <= now) {
+    sensitiveRequestCounts.set(key, { count: 1, resetAt: now + 60_000 });
+    next();
+    return;
+  }
+  if (current.count >= 60) {
+    res.status(429).json({
+      success: false,
+      message: "Too many requests. Please try again shortly.",
+    });
+    return;
+  }
+  current.count += 1;
+  next();
+}
+
 export function createApp(auth: AuthInstance): Application {
   const app = express();
 
+  app.disable("x-powered-by");
+  app.use(securityHeaders);
+  app.use(sensitiveRateLimit);
+
+  const allowedOrigins = env.clientUrl
+    .split(",")
+    .map((origin) => origin.trim())
+    .filter(Boolean);
+
   app.use(
     cors({
-      origin: env.clientUrl,
+      origin(origin, callback) {
+        if (!origin || allowedOrigins.includes(origin)) {
+          callback(null, true);
+          return;
+        }
+        callback(new Error("Origin is not allowed by CORS."));
+      },
       credentials: true,
     }),
   );

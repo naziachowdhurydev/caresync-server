@@ -18,7 +18,8 @@
     "express": "^4.21.2",
     "mongodb": "^6.15.0",
     "mongoose": "^8.13.2",
-    "pdfkit": "^0.21.0"
+    "pdfkit": "^0.21.0",
+    "sslcommerz-lts": "^1.2.0"
   },
   "devDependencies": {
     "@types/cors": "^2.8.17",

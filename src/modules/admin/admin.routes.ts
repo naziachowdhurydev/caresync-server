@@ -8,6 +8,8 @@ import { DoctorModel } from "../doctors/doctor.model";
 import { AppointmentModel } from "../appointments/appointment.model";
 import { PaymentModel } from "../payments/payment.model";
 import { ApiError } from "../../utils/ApiError";
+import { DepartmentModel } from "../departments/department.model";
+import { Types } from "mongoose";
 
 export const adminRouter = Router();
 adminRouter.use(authenticate, authorize("ADMIN"));
@@ -70,6 +72,93 @@ adminRouter.get(
   asyncHandler(async (_req, res) => {
     const data = await DoctorModel.find().sort({ createdAt: -1 }).lean();
     sendResponse({ res, statusCode: 200, message: "Doctors retrieved successfully", data });
+  }),
+);
+
+interface AdminDoctorPayload {
+  name?: string;
+  email?: string;
+  departmentId?: string;
+  specialties?: string[];
+  qualifications?: string[];
+  experienceYears?: number;
+  medicalLicenseNumber?: string;
+  consultationFee?: number;
+  clinicAffiliation?: string;
+  location?: string;
+  consultationModes?: Array<"ONLINE" | "IN_PERSON">;
+  bio?: string;
+  image?: string;
+  verificationStatus?: "PENDING" | "APPROVED" | "REJECTED" | "SUSPENDED";
+  isFeatured?: boolean;
+}
+
+adminRouter.post(
+  "/doctors",
+  asyncHandler(async (req, res) => {
+    const body = req.body as AdminDoctorPayload;
+    if (!body.name?.trim() || !body.email?.trim() || !body.departmentId) {
+      throw new ApiError(400, "Name, email and department are required.");
+    }
+    if (!Types.ObjectId.isValid(body.departmentId)) {
+      throw new ApiError(400, "Invalid department.");
+    }
+    const department = await DepartmentModel.findById(body.departmentId).lean();
+    if (!department) throw new ApiError(404, "Department not found.");
+    const doctor = await DoctorModel.create({
+      userId: `admin-${new Types.ObjectId().toString()}`,
+      name: body.name.trim(),
+      email: body.email.trim().toLowerCase(),
+      departmentId: department._id,
+      departmentName: department.name,
+      specialties: body.specialties ?? [],
+      qualifications: body.qualifications ?? [],
+      experienceYears: Number(body.experienceYears ?? 0),
+      medicalLicenseNumber: body.medicalLicenseNumber?.trim() ?? "",
+      consultationFee: Number(body.consultationFee ?? 0),
+      clinicAffiliation: body.clinicAffiliation?.trim(),
+      location: body.location?.trim() ?? "",
+      consultationModes: body.consultationModes?.length ? body.consultationModes : ["ONLINE"],
+      bio: body.bio?.trim(),
+      image: body.image?.trim(),
+      ratingAverage: 0,
+      ratingCount: 0,
+      verificationStatus: body.verificationStatus ?? "PENDING",
+      isFeatured: Boolean(body.isFeatured),
+    });
+    sendResponse({ res, statusCode: 201, message: "Doctor created successfully", data: doctor });
+  }),
+);
+
+adminRouter.patch(
+  "/doctors/:id",
+  asyncHandler(async (req, res) => {
+    const body = req.body as AdminDoctorPayload;
+    const update: Record<string, unknown> = {};
+    if (body.name !== undefined) update.name = body.name.trim();
+    if (body.email !== undefined) update.email = body.email.trim().toLowerCase();
+    if (body.specialties !== undefined) update.specialties = body.specialties;
+    if (body.qualifications !== undefined) update.qualifications = body.qualifications;
+    if (body.experienceYears !== undefined) update.experienceYears = Number(body.experienceYears);
+    if (body.medicalLicenseNumber !== undefined) update.medicalLicenseNumber = body.medicalLicenseNumber.trim();
+    if (body.consultationFee !== undefined) update.consultationFee = Number(body.consultationFee);
+    if (body.clinicAffiliation !== undefined) update.clinicAffiliation = body.clinicAffiliation.trim();
+    if (body.location !== undefined) update.location = body.location.trim();
+    if (body.consultationModes !== undefined) update.consultationModes = body.consultationModes;
+    if (body.bio !== undefined) update.bio = body.bio.trim();
+    if (body.image !== undefined) update.image = body.image.trim();
+    if (body.verificationStatus !== undefined) update.verificationStatus = body.verificationStatus;
+    if (body.isFeatured !== undefined) update.isFeatured = body.isFeatured;
+    if (body.departmentId) {
+      if (!Types.ObjectId.isValid(body.departmentId)) throw new ApiError(400, "Invalid department.");
+      const department = await DepartmentModel.findById(body.departmentId).lean();
+      if (!department) throw new ApiError(404, "Department not found.");
+      update.departmentId = department._id;
+      update.departmentName = department.name;
+    }
+    const doctor = await DoctorModel.findByIdAndUpdate(req.params.id, { $set: update }, { new: true, runValidators: true }).lean();
+    if (!doctor) throw new ApiError(404, "Doctor not found.");
+    sendResponse({ res, statusCode: 200, message: "Doctor updated successfully", data: doctor });
   }),
 );
 

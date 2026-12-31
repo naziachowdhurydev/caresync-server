@@ -9,6 +9,7 @@ import { ApiError } from "../../utils/ApiError";
 import { AppointmentModel } from "../appointments/appointment.model";
 import { PaymentModel } from "./payment.model";
 import { env } from "../../config/env";
+import SSLCommerzPayment from "sslcommerz-lts";
 
 export const paymentRouter = Router();
 
@@ -45,38 +46,29 @@ paymentRouter.post(
           amount: appointment.totalAmount,
           currency: "BDT",
           status: "PENDING",
-          gateway: env.sslcommerzStoreId && env.sslcommerzStorePassword ? "SSLCOMMERZ" : "DEMO",
+          gateway: "SSLCOMMERZ",
         },
       },
       { upsert: true, new: true },
     );
 
-    // Demo/sandbox fallback when SSLCommerz credentials are not configured.
     if (!env.sslcommerzStoreId || !env.sslcommerzStorePassword) {
-      const gatewayUrl = `${env.clientUrl}/payment/demo?transactionId=${encodeURIComponent(transactionId)}&appointmentId=${encodeURIComponent(String(appointment._id))}`;
-      sendResponse({
-        res,
-        statusCode: 200,
-        message: "Demo payment session created (SSLCommerz credentials not configured).",
-        data: { gatewayUrl, transactionId, paymentId: String(payment._id), mode: "DEMO" },
-      });
-      return;
+      throw new ApiError(503, "SSLCommerz is not configured on the server.");
     }
 
-    // SSLCommerz sandbox/live init (server-side). Redirect URLs point to backend callbacks.
-    const baseUrl = env.sslcommerzIsLive
-      ? "https://securepay.sslcommerz.com/gwprocess/v4/api.php"
-      : "https://sandbox.sslcommerz.com/gwprocess/v4/api.php";
-
-    const body = new URLSearchParams({
-      store_id: env.sslcommerzStoreId,
-      store_passwd: env.sslcommerzStorePassword,
+    const sslCommerz = new SSLCommerzPayment(
+      env.sslcommerzStoreId,
+      env.sslcommerzStorePassword,
+      env.sslcommerzIsLive,
+    );
+    const gatewayJson = await sslCommerz.init({
       total_amount: String(appointment.totalAmount),
       currency: "BDT",
       tran_id: transactionId,
       success_url: `${env.betterAuthUrl}/api/payments/success`,
       fail_url: `${env.betterAuthUrl}/api/payments/fail`,
       cancel_url: `${env.betterAuthUrl}/api/payments/cancel`,
+      ipn_url: `${env.betterAuthUrl}/api/payments/ipn`,
       cus_name: appointment.patientName,
       cus_email: appointment.patientEmail,
       cus_add1: "CareSync",
@@ -88,9 +80,6 @@ paymentRouter.post(
       product_category: "Healthcare",
       product_profile: "general",
     });
-
-    const gatewayRes = await fetch(baseUrl, { method: "POST", body });
-    const gatewayJson = (await gatewayRes.json()) as { status?: string; GatewayPageURL?: string; sessionkey?: string };
     if (gatewayJson.status !== "SUCCESS" || !gatewayJson.GatewayPageURL) {
       throw new ApiError(502, "Failed to initialize SSLCommerz payment session.");
     }
@@ -120,6 +109,15 @@ async function markPayment(reqBody: unknown, status: "PAID" | "FAILED" | "CANCEL
     throw new ApiError(400, "Payment amount mismatch.");
   }
 
+  if (status === "PAID" && payment.status === "PAID") {
+    const existingAppointment = await AppointmentModel.findById(payment.appointmentId);
+    return { payment, appointment: existingAppointment };
+  }
+  if (payment.status === "PAID" && status !== "PAID") {
+    const existingAppointment = await AppointmentModel.findById(payment.appointmentId);
+    return { payment, appointment: existingAppointment };
+  }
+
   payment.status = status;
   if (status === "PAID") {
     payment.paidAt = new Date();
@@ -144,23 +142,12 @@ async function verifySslCommerzPayment(payment: { transactionId: string; amount:
     throw new ApiError(400, "SSLCommerz credentials are not configured.");
   }
 
-  const baseUrl = env.sslcommerzIsLive
-    ? "https://securepay.sslcommerz.com/validator/api/validationserverAPI.php"
-    : "https://sandbox.sslcommerz.com/validator/api/validationserverAPI.php";
-  const params = new URLSearchParams({
-    val_id: valId,
-    store_id: env.sslcommerzStoreId,
-    store_passwd: env.sslcommerzStorePassword,
-    format: "json",
-  });
-
-  const response = await fetch(`${baseUrl}?${params.toString()}`);
-  const result = await response.json() as {
-    status?: string;
-    tran_id?: string;
-    amount?: string;
-    currency?: string;
-  };
+  const sslCommerz = new SSLCommerzPayment(
+    env.sslcommerzStoreId,
+    env.sslcommerzStorePassword,
+    env.sslcommerzIsLive,
+  );
+  const result = await sslCommerz.validate({ val_id: valId });
 
   if (
     result.status !== "VALID" &&
@@ -173,6 +160,9 @@ async function verifySslCommerzPayment(payment: { transactionId: string; amount:
   }
   if (Number(result.amount) !== payment.amount) {
     throw new ApiError(400, "SSLCommerz payment amount mismatch.");
+  }
+  if (result.currency && result.currency !== "BDT") {
+    throw new ApiError(400, "SSLCommerz payment currency mismatch.");
   }
 }
 
@@ -189,7 +179,7 @@ paymentRouter.post(
       throw new ApiError(400, "SSLCommerz validation ID is missing.");
     }
     const { payment } = await markPayment(req.body, "PAID");
-    res.redirect(`${env.clientUrl}/dashboard/patient?payment=success&transactionId=${encodeURIComponent(payment.transactionId)}`);
+    res.redirect(`${env.clientUrl}/payment/success?transactionId=${encodeURIComponent(payment.transactionId)}`);
   }),
 );
 
@@ -199,7 +189,7 @@ paymentRouter.post(
     const body = (req.body ?? {}) as Record<string, string>;
     const tranId = body.tran_id || body.transactionId || "";
     if (tranId) await markPayment(req.body, "FAILED").catch(() => undefined);
-    res.redirect(`${env.clientUrl}/dashboard/patient?payment=failed&transactionId=${encodeURIComponent(tranId)}`);
+    res.redirect(`${env.clientUrl}/payment/fail?transactionId=${encodeURIComponent(tranId)}`);
   }),
 );
 
@@ -209,32 +199,24 @@ paymentRouter.post(
     const body = (req.body ?? {}) as Record<string, string>;
     const tranId = body.tran_id || body.transactionId || "";
     if (tranId) await markPayment(req.body, "CANCELLED").catch(() => undefined);
-    res.redirect(`${env.clientUrl}/dashboard/patient?payment=cancelled&transactionId=${encodeURIComponent(tranId)}`);
+    res.redirect(`${env.clientUrl}/payment/cancel?transactionId=${encodeURIComponent(tranId)}`);
   }),
 );
 
-// Demo-mode completion endpoint (server verifies pending record before marking paid).
 paymentRouter.post(
-  "/demo/complete",
-  authenticate,
-  authorize("USER"),
-  asyncHandler(async (req: AuthenticatedRequest, res) => {
-    const { transactionId } = req.body as { transactionId?: string };
-    if (!transactionId) throw new ApiError(400, "Transaction ID is required.");
-    const payment = await PaymentModel.findOne({ transactionId, patientId: req.user!.id });
+  "/ipn",
+  asyncHandler(async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, string>;
+    const transactionId = body.tran_id || body.transactionId;
+    const valId = body.val_id;
+    if (!transactionId) throw new ApiError(400, "Transaction ID missing.");
+    if (!valId) throw new ApiError(400, "SSLCommerz validation ID missing.");
+
+    const payment = await PaymentModel.findOne({ transactionId });
     if (!payment) throw new ApiError(404, "Payment record not found.");
-    if (payment.gateway !== "DEMO") throw new ApiError(400, "This endpoint is only for demo payments.");
-    if (payment.status === "PAID") {
-      sendResponse({ res, statusCode: 200, message: "Payment already verified.", data: payment });
-      return;
-    }
-    payment.status = "PAID";
-    payment.paidAt = new Date();
-    await payment.save();
-    await AppointmentModel.findByIdAndUpdate(payment.appointmentId, {
-      $set: { paymentStatus: "PAID", status: "CONFIRMED", transactionId },
-    });
-    sendResponse({ res, statusCode: 200, message: "Demo payment verified successfully.", data: payment });
+    await verifySslCommerzPayment(payment, valId);
+    await markPayment(req.body, "PAID");
+    sendResponse({ res, statusCode: 200, message: "SSLCommerz IPN processed successfully.", data: { transactionId } });
   }),
 );
 

@@ -8,7 +8,7 @@ export interface PaymentDocument {
   amount: number;
   currency: string;
   status: "PENDING" | "PAID" | "FAILED" | "CANCELLED" | "REFUNDED";
-  gateway: "SSLCOMMERZ" | "DEMO";
+  gateway: "SSLCOMMERZ";
   gatewaySessionKey?: string;
   gatewayPaymentId?: string;
   paidAt?: Date;
@@ -29,7 +29,7 @@ const paymentSchema = new Schema<PaymentDocument>(
       enum: ["PENDING", "PAID", "FAILED", "CANCELLED", "REFUNDED"],
       default: "PENDING",
     },
-    gateway: { type: String, enum: ["SSLCOMMERZ", "DEMO"], default: "SSLCOMMERZ" },
+    gateway: { type: String, enum: ["SSLCOMMERZ"], default: "SSLCOMMERZ" },
     gatewaySessionKey: { type: String },
     gatewayPaymentId: { type: String },
     paidAt: { type: Date },

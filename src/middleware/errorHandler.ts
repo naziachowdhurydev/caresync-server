@@ -3,6 +3,8 @@ import { isProduction } from "../config/env";
 
 export interface AppError extends Error {
   statusCode?: number;
+  code?: number;
+  type?: string;
 }
 
 export function notFoundHandler(_req: Request, res: Response): void {
@@ -18,8 +20,24 @@ export function errorHandler(
   res: Response,
   _next: NextFunction,
 ): void {
-  const statusCode = err.statusCode ?? 500;
-  const message = err.message || "Internal server error";
+  let statusCode = err.statusCode ?? 500;
+  let message = err.message || "Internal server error";
+
+  if (!err.statusCode) {
+    if (err.name === "CastError") {
+      statusCode = 400;
+      message = "Invalid identifier.";
+    } else if (err.name === "ValidationError") {
+      statusCode = 400;
+      message = err.message || "Validation failed.";
+    } else if (err.code === 11000) {
+      statusCode = 409;
+      message = "A record with the same unique value already exists.";
+    } else if (err.type === "entity.parse.failed") {
+      statusCode = 400;
+      message = "Invalid JSON request body.";
+    }
+  }
 
   if (!isProduction) {
     console.error(err);

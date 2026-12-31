@@ -49,7 +49,13 @@ adminRouter.get(
 adminRouter.get(
   "/users",
   asyncHandler(async (_req, res) => {
-    const data = await UserModel.find().sort({ createdAt: -1 }).lean();
+    const users = await UserModel.find().sort({ createdAt: -1 }).lean();
+    const data = users.map((user) => ({
+      ...user,
+      id: String(user._id),
+      role: user.role ?? "USER",
+      status: user.status ?? "ACTIVE",
+    }));
     sendResponse({ res, statusCode: 200, message: "Users retrieved successfully", data });
   }),
 );
@@ -178,7 +184,10 @@ adminRouter.patch(
 adminRouter.get(
   "/transactions",
   asyncHandler(async (_req, res) => {
-    const data = await PaymentModel.find().sort({ createdAt: -1 }).lean();
+    const data = await PaymentModel.find()
+      .sort({ createdAt: -1 })
+      .select("-gatewaySessionKey -gatewayResponse")
+      .lean();
     sendResponse({ res, statusCode: 200, message: "Transactions retrieved successfully", data });
   }),
 );

@@ -1,9 +1,24 @@
-import mongoose from "mongoose";
-import { ApiError } from "../../utils/ApiError";
+import { Types } from "mongoose";
+import { env } from "../../config/env";
 import { AuthUser } from "../../types";
-import { SlotModel } from "../slots/slot.model";
+import { ApiError } from "../../utils/ApiError";
+import { isSlotInPast } from "../../utils/dateTime";
 import { DoctorModel } from "../doctors/doctor.model";
-import { AppointmentModel } from "./appointment.model";
+import { PaymentModel } from "../payments/payment.model";
+import {
+  calculatePaymentAmounts,
+  makeBookingReference,
+  makeTransactionId,
+} from "../payments/payment.utils";
+import { SlotModel } from "../slots/slot.model";
+import {
+  ACTIVE_APPOINTMENT_STATUSES,
+  AppointmentModel,
+  AppointmentStatus,
+} from "./appointment.model";
+
+export const SLOT_UNAVAILABLE_MESSAGE =
+  "This appointment slot is no longer available. Please select another slot.";
 
 interface CreateAppointmentPayload {
   doctorId: string;
@@ -12,11 +27,91 @@ interface CreateAppointmentPayload {
   symptoms?: string;
 }
 
+function isExpiredPendingAppointment(
+  appointment: {
+    paymentExpiresAt?: Date | string | null;
+    appointmentDate: string;
+    startTime: string;
+    createdAt?: Date | string;
+  },
+  now: Date,
+): boolean {
+  if (isSlotInPast(appointment.appointmentDate, appointment.startTime, now)) {
+    return true;
+  }
+  if (appointment.paymentExpiresAt) {
+    const expiresAt = new Date(appointment.paymentExpiresAt).getTime();
+    return !Number.isFinite(expiresAt) || expiresAt <= now.getTime();
+  }
+  // Legacy pending appointments did not have a payment hold timestamp.
+  const createdAt = appointment.createdAt ? new Date(appointment.createdAt).getTime() : NaN;
+  return Number.isFinite(createdAt) && now.getTime() - createdAt > env.paymentHoldMinutes * 60_000;
+}
+
+async function releaseSlotIfUnused(slotId: Types.ObjectId | string, excludeAppointmentId?: Types.ObjectId | string) {
+  const activeAppointment = await AppointmentModel.exists({
+    slotId,
+    ...(excludeAppointmentId ? { _id: { $ne: excludeAppointmentId } } : {}),
+    status: { $in: ACTIVE_APPOINTMENT_STATUSES },
+  });
+  if (!activeAppointment) {
+    await SlotModel.updateOne({ _id: slotId, isBooked: true }, { $set: { isBooked: false } });
+  }
+}
+
+/**
+ * Cancels unpaid appointments whose payment hold has elapsed and releases their slots.
+ * Safe to call concurrently: all state changes are conditional on the pending state.
+ */
+export async function releaseExpiredHolds(now: Date = new Date()): Promise<void> {
+  const pendingAppointments = await AppointmentModel.find({
+    status: { $in: ["PENDING_PAYMENT", "PENDING"] },
+    paymentStatus: "PENDING",
+  })
+    .select("_id slotId appointmentDate startTime createdAt paymentExpiresAt status paymentStatus")
+    .lean();
+
+  for (const appointment of pendingAppointments) {
+    if (!isExpiredPendingAppointment(appointment, now)) continue;
+
+    const result = await AppointmentModel.updateOne(
+      {
+        _id: appointment._id,
+        status: { $in: ["PENDING_PAYMENT", "PENDING"] },
+        paymentStatus: "PENDING",
+      },
+      { $set: { status: "CANCELLED", paymentStatus: "CANCELLED" } },
+    );
+
+    if (result.modifiedCount === 0) continue;
+
+    await releaseSlotIfUnused(appointment.slotId, appointment._id);
+    await PaymentModel.updateMany(
+      { appointmentId: appointment._id, status: "PENDING" },
+      { $set: { status: "CANCELLED", cancelledAt: now } },
+    );
+  }
+}
+
 export async function createAppointment(user: AuthUser, payload: CreateAppointmentPayload) {
-  const { doctorId, slotId, consultationMode, symptoms } = payload;
-  if (!doctorId || !slotId) throw new ApiError(400, "Doctor and slot are required.");
+  const { doctorId, slotId, consultationMode } = payload;
+  if (!doctorId || !slotId) {
+    throw new ApiError(400, "Doctor and slot are required.");
+  }
+  if (!Types.ObjectId.isValid(doctorId) || !Types.ObjectId.isValid(slotId)) {
+    throw new ApiError(400, "Invalid doctor or slot.");
+  }
   if (!["ONLINE", "IN_PERSON"].includes(consultationMode)) {
     throw new ApiError(400, "Invalid consultation mode.");
+  }
+
+  let symptoms: string | undefined;
+  if (typeof payload.symptoms === "string") {
+    const trimmed = payload.symptoms.trim();
+    if (trimmed.length > 1000) {
+      throw new ApiError(400, "Symptoms must be 1000 characters or less.");
+    }
+    symptoms = trimmed || undefined;
   }
 
   const doctor = await DoctorModel.findById(doctorId).lean();
@@ -24,162 +119,222 @@ export async function createAppointment(user: AuthUser, payload: CreateAppointme
     throw new ApiError(404, "Doctor not available.");
   }
 
-  const session = await mongoose.startSession();
-  try {
-    let appointmentDoc;
+  await releaseExpiredHolds();
 
-    await session.withTransaction(async () => {
-      const slot = await SlotModel.findOneAndUpdate(
-        { _id: slotId, doctorId: doctor._id, isActive: true, isBooked: false },
-        { $set: { isBooked: true } },
-        { new: true, session },
-      );
-
-      if (!slot) {
-        throw new ApiError(409, "This slot is no longer available.");
-      }
-
-      if (slot.consultationMode !== consultationMode) {
-        throw new ApiError(400, "Selected consultation mode does not match the slot.");
-      }
-
-      const existing = await AppointmentModel.findOne({
-        doctorId: doctor._id,
-        slotId: slot._id,
-        appointmentDate: slot.date,
-        status: { $in: ["PENDING", "CONFIRMED", "IN_PROGRESS"] },
-      }).session(session);
-
-      if (existing) {
-        throw new ApiError(409, "This slot has already been booked.");
-      }
-
-      const [created] = await AppointmentModel.create(
-        [
-          {
-            patientId: user.id,
-            patientName: user.name,
-            patientEmail: user.email,
-            patientImage: user.image ?? undefined,
-            doctorId: doctor._id,
-            doctorUserId: doctor.userId,
-            doctorName: doctor.name,
-            departmentName: doctor.departmentName,
-            slotId: slot._id,
-            appointmentDate: slot.date,
-            startTime: slot.startTime,
-            endTime: slot.endTime,
-            consultationMode,
-            symptoms: typeof symptoms === "string" ? symptoms.trim() : undefined,
-            status: "PENDING",
-            paymentStatus: "PENDING",
-            totalAmount: slot.fee,
-          },
-        ],
-        { session },
-      );
-
-      appointmentDoc = created;
-    });
-
-    return appointmentDoc;
-  } catch (error) {
-    // Fallback for environments without transaction support: attempt atomic claim without session.
-    if (error instanceof ApiError) throw error;
-    const message = error instanceof Error ? error.message : "";
-    const txUnsupported = message.includes("Transaction numbers") || message.includes("replica set");
-    if (!txUnsupported) throw error;
-
-    const slot = await SlotModel.findOneAndUpdate(
-      { _id: slotId, doctorId: doctor._id, isActive: true, isBooked: false },
-      { $set: { isBooked: true } },
-      { new: true },
-    );
-    if (!slot) throw new ApiError(409, "This slot is no longer available.");
-    if (slot.consultationMode !== consultationMode) {
-      await SlotModel.findByIdAndUpdate(slot._id, { $set: { isBooked: false } });
-      throw new ApiError(400, "Selected consultation mode does not match the slot.");
-    }
-
-    try {
-      const created = await AppointmentModel.create({
-        patientId: user.id,
-        patientName: user.name,
-        patientEmail: user.email,
-        patientImage: user.image ?? undefined,
-        doctorId: doctor._id,
-        doctorUserId: doctor.userId,
-        doctorName: doctor.name,
-        departmentName: doctor.departmentName,
-        slotId: slot._id,
-        appointmentDate: slot.date,
-        startTime: slot.startTime,
-        endTime: slot.endTime,
-        consultationMode,
-        symptoms: typeof symptoms === "string" ? symptoms.trim() : undefined,
-        status: "PENDING",
-        paymentStatus: "PENDING",
-        totalAmount: slot.fee,
-      });
-      return created;
-    } catch (createError) {
-      await SlotModel.findByIdAndUpdate(slot._id, { $set: { isBooked: false } });
-      const err = createError as { code?: number };
-      if (err.code === 11000) {
-        throw new ApiError(409, "This slot has already been booked.");
-      }
-      throw createError;
-    }
-  } finally {
-    await session.endSession();
+  const slot = await SlotModel.findById(slotId).lean();
+  if (!slot) {
+    throw new ApiError(409, SLOT_UNAVAILABLE_MESSAGE);
   }
+  if (String(slot.doctorId) !== String(doctor._id)) {
+    throw new ApiError(400, "Selected slot does not belong to this doctor.");
+  }
+  if (!slot.isActive) {
+    throw new ApiError(409, SLOT_UNAVAILABLE_MESSAGE);
+  }
+  if (slot.isBooked) {
+    const activeAppointment = await AppointmentModel.exists({
+      slotId: slot._id,
+      status: { $in: ACTIVE_APPOINTMENT_STATUSES },
+    });
+    if (activeAppointment) {
+      throw new ApiError(409, SLOT_UNAVAILABLE_MESSAGE);
+    }
+    // Release stale booked flag left behind without an active appointment.
+    await SlotModel.updateOne({ _id: slot._id, isBooked: true }, { $set: { isBooked: false } });
+  }
+  if (isSlotInPast(slot.date, slot.startTime)) {
+    throw new ApiError(409, SLOT_UNAVAILABLE_MESSAGE);
+  }
+  if (slot.consultationMode !== consultationMode) {
+    throw new ApiError(400, "This slot is not available in the selected consultation mode.");
+  }
+
+  const conflictingAppointment = await AppointmentModel.exists({
+    doctorId: doctor._id,
+    appointmentDate: slot.date,
+    startTime: slot.startTime,
+    status: { $in: ACTIVE_APPOINTMENT_STATUSES },
+  });
+  if (conflictingAppointment) {
+    throw new ApiError(409, SLOT_UNAVAILABLE_MESSAGE);
+  }
+
+  const amounts = calculatePaymentAmounts(slot.fee);
+  if (!Number.isFinite(amounts.totalAmount)) {
+    throw new ApiError(400, "Invalid consultation fee.");
+  }
+
+  const claimedSlot = await SlotModel.findOneAndUpdate(
+    {
+      _id: slot._id,
+      isActive: true,
+      isBooked: false,
+      consultationMode,
+    },
+    { $set: { isBooked: true } },
+    { new: true },
+  );
+  if (!claimedSlot) {
+    throw new ApiError(409, SLOT_UNAVAILABLE_MESSAGE);
+  }
+
+  const now = new Date();
+  const bookingReference = makeBookingReference();
+  const transactionId = makeTransactionId();
+  const paymentId = new Types.ObjectId();
+  const paymentExpiresAt = new Date(now.getTime() + env.paymentHoldMinutes * 60_000);
+
+  let appointment;
+  try {
+    appointment = await AppointmentModel.create({
+      patientId: user.id,
+      patientName: user.name,
+      patientEmail: user.email,
+      patientImage: user.image ?? undefined,
+      doctorId: doctor._id,
+      doctorUserId: doctor.userId,
+      doctorName: doctor.name,
+      departmentName: doctor.departmentName,
+      slotId: claimedSlot._id,
+      appointmentDate: claimedSlot.date,
+      startTime: claimedSlot.startTime,
+      endTime: claimedSlot.endTime,
+      consultationMode,
+      symptoms,
+      status: "PENDING_PAYMENT",
+      paymentStatus: "PENDING",
+      totalAmount: amounts.totalAmount,
+      bookingReference,
+      transactionId,
+      paymentReference: bookingReference,
+      paymentId,
+      paymentExpiresAt,
+    });
+  } catch (error) {
+    await releaseSlotIfUnused(claimedSlot._id);
+    if ((error as { code?: number }).code === 11000) {
+      throw new ApiError(409, SLOT_UNAVAILABLE_MESSAGE);
+    }
+    throw error;
+  }
+
+  try {
+    await PaymentModel.create({
+      _id: paymentId,
+      appointmentId: appointment._id,
+      patientId: user.id,
+      doctorId: doctor._id,
+      transactionId,
+      amount: amounts.totalAmount,
+      currency: "BDT",
+      status: "PENDING",
+      validationStatus: "PENDING",
+      gateway: "SSLCOMMERZ",
+    });
+  } catch (error) {
+    await AppointmentModel.deleteOne({ _id: appointment._id });
+    await releaseSlotIfUnused(claimedSlot._id);
+    throw error;
+  }
+
+  return appointment.toObject();
+}
+
+export async function getAppointmentById(user: AuthUser, appointmentId: string) {
+  if (!Types.ObjectId.isValid(appointmentId)) {
+    throw new ApiError(404, "Appointment not found.");
+  }
+  await releaseExpiredHolds();
+  const appointment = await AppointmentModel.findById(appointmentId).lean();
+  if (!appointment) {
+    throw new ApiError(404, "Appointment not found.");
+  }
+  const isOwnerPatient = appointment.patientId === user.id;
+  const isOwnerDoctor = appointment.doctorUserId === user.id;
+  const isAdmin = user.role === "ADMIN";
+  if (!isOwnerPatient && !isOwnerDoctor && !isAdmin) {
+    throw new ApiError(403, "You do not have access to this appointment.");
+  }
+  return appointment;
 }
 
 export async function listMyAppointments(userId: string) {
+  await releaseExpiredHolds();
   return AppointmentModel.find({ patientId: userId }).sort({ createdAt: -1 }).lean();
 }
 
 export async function listDoctorAppointments(doctorUserId: string) {
-  return AppointmentModel.find({ doctorUserId }).sort({ appointmentDate: 1, startTime: 1 }).lean();
+  await releaseExpiredHolds();
+  return AppointmentModel.find({
+    doctorUserId,
+    paymentStatus: "PAID",
+    status: { $in: ["PENDING", "CONFIRMED", "IN_PROGRESS", "COMPLETED"] },
+  })
+    .sort({ appointmentDate: 1, startTime: 1 })
+    .lean();
 }
 
 export async function listAllAppointments() {
+  await releaseExpiredHolds();
   return AppointmentModel.find().sort({ createdAt: -1 }).lean();
 }
 
 export async function updateAppointmentStatus(params: {
   appointmentId: string;
   actor: AuthUser;
-  status: "CONFIRMED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED";
+  status: string;
 }) {
-  const appointment = await AppointmentModel.findById(params.appointmentId);
-  if (!appointment) throw new ApiError(404, "Appointment not found.");
+  const { appointmentId, actor, status } = params;
+  if (!Types.ObjectId.isValid(appointmentId)) {
+    throw new ApiError(404, "Appointment not found.");
+  }
+  const validStatuses: AppointmentStatus[] = ["CONFIRMED", "IN_PROGRESS", "COMPLETED", "CANCELLED"];
+  if (!validStatuses.includes(status as AppointmentStatus)) {
+    throw new ApiError(400, "Invalid appointment status.");
+  }
+  const nextStatus = status as AppointmentStatus;
 
-  const isOwnerPatient = appointment.patientId === params.actor.id;
-  const isOwnerDoctor = appointment.doctorUserId === params.actor.id;
-  const isAdmin = params.actor.role === "ADMIN";
+  await releaseExpiredHolds();
+  const appointment = await AppointmentModel.findById(appointmentId);
+  if (!appointment) {
+    throw new ApiError(404, "Appointment not found.");
+  }
+
+  const isOwnerPatient = appointment.patientId === actor.id;
+  const isOwnerDoctor = appointment.doctorUserId === actor.id;
+  const isAdmin = actor.role === "ADMIN";
 
   if (!isOwnerPatient && !isOwnerDoctor && !isAdmin) {
     throw new ApiError(403, "You do not have access to this appointment.");
   }
 
-  const { status } = params;
-  if (status === "CANCELLED") {
-    if (!isOwnerPatient && !isOwnerDoctor && !isAdmin) throw new ApiError(403, "Not allowed.");
-    if (["COMPLETED", "CANCELLED"].includes(appointment.status)) {
+  if (nextStatus === "CANCELLED") {
+    if (appointment.status === "COMPLETED" || appointment.status === "CANCELLED") {
       throw new ApiError(409, "Appointment cannot be cancelled in its current state.");
     }
     appointment.status = "CANCELLED";
+    if (appointment.paymentStatus === "PENDING") {
+      appointment.paymentStatus = "CANCELLED";
+    }
     await appointment.save();
-    await SlotModel.findByIdAndUpdate(appointment.slotId, { $set: { isBooked: false } });
-    return appointment;
+    await PaymentModel.updateMany(
+      { appointmentId: appointment._id, status: "PENDING" },
+      { $set: { status: "CANCELLED", cancelledAt: new Date() } },
+    );
+    await releaseSlotIfUnused(appointment.slotId, appointment._id);
+    return appointment.toObject();
   }
 
   if (!isOwnerDoctor && !isAdmin) {
     throw new ApiError(403, "Only the assigned doctor or admin can update this status.");
   }
 
+  if (appointment.paymentStatus !== "PAID") {
+    throw new ApiError(409, "Only paid appointments can be updated to this status.");
+  }
+
   const allowedTransitions: Record<string, string[]> = {
+    PENDING_PAYMENT: [],
     PENDING: ["CONFIRMED", "CANCELLED"],
     CONFIRMED: ["IN_PROGRESS", "CANCELLED"],
     IN_PROGRESS: ["COMPLETED", "CANCELLED"],
@@ -188,11 +343,11 @@ export async function updateAppointmentStatus(params: {
   };
 
   const allowed = allowedTransitions[appointment.status] ?? [];
-  if (!allowed.includes(status)) {
-    throw new ApiError(409, `Cannot change status from ${appointment.status} to ${status}.`);
+  if (!allowed.includes(nextStatus)) {
+    throw new ApiError(409, `Cannot change status from ${appointment.status} to ${nextStatus}.`);
   }
 
-  appointment.status = status;
+  appointment.status = nextStatus;
   await appointment.save();
-  return appointment;
+  return appointment.toObject();
 }

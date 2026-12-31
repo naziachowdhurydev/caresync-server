@@ -1,4 +1,7 @@
-import { Schema, model, models, Types , Model } from "mongoose";
+import { Schema, model, models, Types, Model } from "mongoose";
+
+export type PaymentStatus = "PENDING" | "PAID" | "FAILED" | "CANCELLED" | "REFUNDED";
+export type PaymentValidationStatus = "PENDING" | "VALID" | "INVALID" | "NOT_REQUIRED";
 
 export interface PaymentDocument {
   appointmentId: Types.ObjectId;
@@ -7,11 +10,17 @@ export interface PaymentDocument {
   transactionId: string;
   amount: number;
   currency: string;
-  status: "PENDING" | "PAID" | "FAILED" | "CANCELLED" | "REFUNDED";
+  status: PaymentStatus;
+  validationStatus: PaymentValidationStatus;
   gateway: "SSLCOMMERZ";
   gatewaySessionKey?: string;
+  gatewayUrl?: string;
   gatewayPaymentId?: string;
+  gatewayReference?: string;
+  gatewayResponse?: Record<string, unknown>;
   paidAt?: Date;
+  failedAt?: Date;
+  cancelledAt?: Date;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -29,12 +38,35 @@ const paymentSchema = new Schema<PaymentDocument>(
       enum: ["PENDING", "PAID", "FAILED", "CANCELLED", "REFUNDED"],
       default: "PENDING",
     },
+    validationStatus: {
+      type: String,
+      enum: ["PENDING", "VALID", "INVALID", "NOT_REQUIRED"],
+      default: "PENDING",
+    },
     gateway: { type: String, enum: ["SSLCOMMERZ"], default: "SSLCOMMERZ" },
     gatewaySessionKey: { type: String },
+    gatewayUrl: { type: String },
     gatewayPaymentId: { type: String },
+    gatewayReference: { type: String },
+    gatewayResponse: { type: Schema.Types.Mixed },
     paidAt: { type: Date },
+    failedAt: { type: Date },
+    cancelledAt: { type: Date },
   },
   { timestamps: true },
 );
 
-export const PaymentModel: Model<PaymentDocument> = (models.Payment as Model<PaymentDocument>) || model<PaymentDocument>("Payment", paymentSchema);
+// At most one pending payment session per appointment (prevents concurrent duplicate charges).
+paymentSchema.index(
+  { appointmentId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { status: "PENDING" },
+    name: "uniq_pending_payment_per_appointment",
+  },
+);
+paymentSchema.index({ appointmentId: 1, createdAt: -1 });
+paymentSchema.index({ patientId: 1, createdAt: -1 });
+
+export const PaymentModel: Model<PaymentDocument> =
+  (models.Payment as Model<PaymentDocument>) || model<PaymentDocument>("Payment", paymentSchema);

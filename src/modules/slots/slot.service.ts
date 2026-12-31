@@ -1,6 +1,16 @@
+import { Types } from "mongoose";
 import { ApiError } from "../../utils/ApiError";
+import {
+  isSlotInPast,
+  isValidDateString,
+  isValidTimeString,
+  todayInDhaka,
+  toMinutes,
+} from "../../utils/dateTime";
+import { releaseExpiredHolds } from "../appointments/appointment.service";
+import { ACTIVE_APPOINTMENT_STATUSES, AppointmentModel } from "../appointments/appointment.model";
 import { DoctorModel } from "../doctors/doctor.model";
-import { SlotModel } from "./slot.model";
+import { SlotDocument, SlotModel } from "./slot.model";
 
 interface SlotPayload {
   date: string;
@@ -10,20 +20,46 @@ interface SlotPayload {
   fee: number;
 }
 
-function isValidTime(value: string): boolean {
-  return /^\d{2}:\d{2}$/.test(value);
+interface StoredSlot extends Omit<SlotDocument, "doctorId"> {
+  _id: Types.ObjectId;
+  doctorId: Types.ObjectId | string;
 }
 
-function toMinutes(value: string): number {
-  const [h, m] = value.split(":").map(Number);
-  return h * 60 + m;
+/**
+ * Legacy slot documents store doctorId as a string while newer ones store an ObjectId.
+ * Mongoose casts string filters to ObjectId, so match both representations through the
+ * driver filter and use the raw collection for those reads.
+ */
+function doctorSlotMatch(doctorId: Types.ObjectId | string): Record<string, unknown> {
+  const objectId = typeof doctorId === "string" ? new Types.ObjectId(doctorId) : doctorId;
+  return { doctorId: { $in: [objectId, String(doctorId)] } };
+}
+
+interface RawSlotCollection {
+  find(filter: Record<string, unknown>): {
+    sort(sort: Record<string, 1 | -1>): { toArray(): Promise<StoredSlot[]> };
+  };
+  findOne(filter: Record<string, unknown>): Promise<StoredSlot | null>;
+}
+
+function rawSlots(): RawSlotCollection {
+  return SlotModel.collection as unknown as RawSlotCollection;
+}
+
+function slotIdentityKey(slot: {
+  date: string;
+  startTime: string;
+  endTime: string;
+  consultationMode: string;
+}) {
+  return `${slot.date}|${slot.startTime}|${slot.endTime}|${slot.consultationMode}`;
 }
 
 function assertSlotPayload(payload: SlotPayload) {
-  if (!payload.date || !/^\d{4}-\d{2}-\d{2}$/.test(payload.date)) {
+  if (!isValidDateString(payload.date)) {
     throw new ApiError(400, "A valid date (YYYY-MM-DD) is required.");
   }
-  if (!isValidTime(payload.startTime) || !isValidTime(payload.endTime)) {
+  if (!isValidTimeString(payload.startTime) || !isValidTimeString(payload.endTime)) {
     throw new ApiError(400, "Valid start and end times are required.");
   }
   if (toMinutes(payload.startTime) >= toMinutes(payload.endTime)) {
@@ -32,13 +68,16 @@ function assertSlotPayload(payload: SlotPayload) {
   if (!["ONLINE", "IN_PERSON"].includes(payload.consultationMode)) {
     throw new ApiError(400, "Consultation mode must be ONLINE or IN_PERSON.");
   }
-  if (typeof payload.fee !== "number" || Number.isNaN(payload.fee) || payload.fee < 0) {
+  if (typeof payload.fee !== "number" || !Number.isFinite(payload.fee) || payload.fee < 0) {
     throw new ApiError(400, "A valid consultation fee is required.");
+  }
+  if (isSlotInPast(payload.date, payload.startTime)) {
+    throw new ApiError(400, "Slots cannot be scheduled in the past.");
   }
 }
 
 async function ensureNoOverlap(params: {
-  doctorId: string;
+  doctorId: Types.ObjectId | string;
   date: string;
   startTime: string;
   endTime: string;
@@ -46,12 +85,15 @@ async function ensureNoOverlap(params: {
 }) {
   const start = toMinutes(params.startTime);
   const end = toMinutes(params.endTime);
-  const existing = await SlotModel.find({
-    doctorId: params.doctorId,
+  const filter: Record<string, unknown> = {
+    ...doctorSlotMatch(params.doctorId),
     date: params.date,
     isActive: true,
-    ...(params.excludeId ? { _id: { $ne: params.excludeId } } : {}),
-  }).lean();
+  };
+  if (params.excludeId) {
+    filter._id = { $ne: new Types.ObjectId(params.excludeId) };
+  }
+  const existing = await rawSlots().find(filter).sort({ startTime: 1 }).toArray();
 
   const conflict = existing.find((slot) => {
     const s = toMinutes(slot.startTime);
@@ -72,49 +114,199 @@ export async function createSlot(userId: string, payload: SlotPayload) {
     throw new ApiError(403, "Doctor profile must be approved before creating slots.");
   }
 
+  await releaseExpiredHolds();
   await ensureNoOverlap({
-    doctorId: String(doctor._id),
+    doctorId: doctor._id,
     date: payload.date,
     startTime: payload.startTime,
     endTime: payload.endTime,
   });
 
-  return SlotModel.create({
-    doctorId: doctor._id,
-    doctorUserId: userId,
+  // Reactivate an identical inactive slot instead of colliding with the unique slot index.
+  const identical = await rawSlots().findOne({
+    ...doctorSlotMatch(doctor._id),
     date: payload.date,
     startTime: payload.startTime,
     endTime: payload.endTime,
     consultationMode: payload.consultationMode,
-    fee: payload.fee,
   });
+  if (identical) {
+    if (identical.isActive) {
+      throw new ApiError(409, "This slot overlaps with an existing availability slot.");
+    }
+    if (identical.isBooked) {
+      const activeAppointment = await AppointmentModel.exists({
+        slotId: identical._id,
+        status: { $in: ACTIVE_APPOINTMENT_STATUSES },
+      });
+      if (activeAppointment) {
+        throw new ApiError(409, "This slot overlaps with an existing availability slot.");
+      }
+    }
+    const reactivated = await SlotModel.findOneAndUpdate(
+      { _id: identical._id },
+      { $set: { isActive: true, isBooked: false, fee: payload.fee } },
+      { new: true },
+    );
+    if (!reactivated) {
+      throw new ApiError(404, "Slot not found.");
+    }
+    return reactivated;
+  }
+
+  try {
+    return await SlotModel.create({
+      doctorId: doctor._id,
+      doctorUserId: userId,
+      date: payload.date,
+      startTime: payload.startTime,
+      endTime: payload.endTime,
+      consultationMode: payload.consultationMode,
+      fee: payload.fee,
+    });
+  } catch (error) {
+    if ((error as { code?: number }).code === 11000) {
+      throw new ApiError(409, "This slot overlaps with an existing availability slot.");
+    }
+    throw error;
+  }
 }
 
-export async function listDoctorSlots(doctorId: string, date?: string) {
-  const filter: Record<string, unknown> = { doctorId, isActive: true };
-  if (date) filter.date = date;
-  return SlotModel.find(filter).sort({ date: 1, startTime: 1 }).lean();
+export async function listDoctorSlots(doctorId: string, date?: string, mode?: string) {
+  if (!Types.ObjectId.isValid(doctorId)) {
+    throw new ApiError(404, "Doctor not found.");
+  }
+  const doctor = await DoctorModel.findOne({
+    _id: doctorId,
+    verificationStatus: "APPROVED",
+  }).lean();
+  if (!doctor) {
+    throw new ApiError(404, "Doctor not found.");
+  }
+  if (date !== undefined && !isValidDateString(date)) {
+    throw new ApiError(400, "A valid date (YYYY-MM-DD) is required.");
+  }
+  if (mode !== undefined && mode !== "" && !["ONLINE", "IN_PERSON"].includes(mode)) {
+    throw new ApiError(400, "Consultation mode must be ONLINE or IN_PERSON.");
+  }
+
+  await releaseExpiredHolds();
+
+  const rawFilter: Record<string, unknown> = {
+    ...doctorSlotMatch(doctor._id),
+    isActive: true,
+    isBooked: false,
+  };
+  if (date) {
+    rawFilter.date = date;
+  } else {
+    rawFilter.date = { $gte: todayInDhaka() };
+  }
+  if (mode) {
+    rawFilter.consultationMode = mode as "ONLINE" | "IN_PERSON";
+  }
+
+  const slots = await rawSlots().find(rawFilter).sort({ date: 1, startTime: 1 }).toArray();
+  const activeAppointments = await AppointmentModel.find({
+    doctorId: doctor._id,
+    status: { $in: ACTIVE_APPOINTMENT_STATUSES },
+  })
+    .select("appointmentDate startTime")
+    .lean();
+  const occupiedKeys = new Set(
+    activeAppointments.map((item) => `${item.appointmentDate}|${item.startTime}`),
+  );
+
+  const seen = new Set<string>();
+  const result = [];
+  for (const slot of slots) {
+    if (isSlotInPast(slot.date, slot.startTime)) continue;
+    if (occupiedKeys.has(`${slot.date}|${slot.startTime}`)) continue;
+    const key = slotIdentityKey(slot);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(slot);
+  }
+  return result;
+}
+
+export async function getSlotAvailability(slotId: string) {
+  if (!Types.ObjectId.isValid(slotId)) {
+    throw new ApiError(404, "Slot not found.");
+  }
+  await releaseExpiredHolds();
+  const slot = await SlotModel.findById(slotId).lean();
+  if (!slot) {
+    throw new ApiError(404, "Slot not found.");
+  }
+
+  let isBooked = slot.isBooked;
+  const activeAppointment = await AppointmentModel.exists({
+    $or: [
+      { slotId: slot._id },
+      {
+        doctorId: new Types.ObjectId(String(slot.doctorId)),
+        appointmentDate: slot.date,
+        startTime: slot.startTime,
+      },
+    ],
+    status: { $in: ACTIVE_APPOINTMENT_STATUSES },
+  });
+  if (activeAppointment) {
+    isBooked = true;
+  } else if (isBooked) {
+    await SlotModel.updateOne({ _id: slot._id, isBooked: true }, { $set: { isBooked: false } });
+    isBooked = false;
+  }
+
+  const isPast = isSlotInPast(slot.date, slot.startTime);
+  const available = slot.isActive && !isBooked && !isPast;
+  return {
+    _id: slot._id,
+    slotId: String(slot._id),
+    available,
+    isBooked,
+    isActive: slot.isActive,
+    isPast,
+    date: slot.date,
+    startTime: slot.startTime,
+    endTime: slot.endTime,
+    consultationMode: slot.consultationMode,
+    reason: available
+      ? null
+      : !slot.isActive
+        ? "Slot is inactive."
+        : isBooked
+          ? "Slot is already booked."
+          : "Slot is in the past.",
+  };
 }
 
 export async function listMySlots(userId: string) {
+  await releaseExpiredHolds();
   return SlotModel.find({ doctorUserId: userId }).sort({ date: 1, startTime: 1 }).lean();
 }
 
 export async function updateSlot(userId: string, slotId: string, payload: Partial<SlotPayload>) {
+  if (!Types.ObjectId.isValid(slotId)) {
+    throw new ApiError(404, "Slot not found.");
+  }
+  await releaseExpiredHolds();
   const slot = await SlotModel.findOne({ _id: slotId, doctorUserId: userId });
   if (!slot) throw new ApiError(404, "Slot not found.");
+  if (!slot.isActive) throw new ApiError(409, "Inactive slots cannot be edited.");
   if (slot.isBooked) throw new ApiError(409, "Booked slots cannot be edited.");
 
-  const next = {
-    date: payload.date ?? slot.date,
-    startTime: payload.startTime ?? slot.startTime,
-    endTime: payload.endTime ?? slot.endTime,
+  const next: SlotPayload = {
+    date: typeof payload.date === "string" ? payload.date : slot.date,
+    startTime: typeof payload.startTime === "string" ? payload.startTime : slot.startTime,
+    endTime: typeof payload.endTime === "string" ? payload.endTime : slot.endTime,
     consultationMode: payload.consultationMode ?? slot.consultationMode,
-    fee: payload.fee ?? slot.fee,
+    fee: typeof payload.fee === "number" ? payload.fee : slot.fee,
   };
   assertSlotPayload(next);
   await ensureNoOverlap({
-    doctorId: String(slot.doctorId),
+    doctorId: slot.doctorId,
     date: next.date,
     startTime: next.startTime,
     endTime: next.endTime,
@@ -122,15 +314,26 @@ export async function updateSlot(userId: string, slotId: string, payload: Partia
   });
 
   Object.assign(slot, next);
-  await slot.save();
-  return slot;
+  try {
+    await slot.save();
+  } catch (error) {
+    if ((error as { code?: number }).code === 11000) {
+      throw new ApiError(409, "This slot overlaps with an existing availability slot.");
+    }
+    throw error;
+  }
+  return slot.toObject();
 }
 
 export async function deleteSlot(userId: string, slotId: string) {
+  if (!Types.ObjectId.isValid(slotId)) {
+    throw new ApiError(404, "Slot not found.");
+  }
+  await releaseExpiredHolds();
   const slot = await SlotModel.findOne({ _id: slotId, doctorUserId: userId });
   if (!slot) throw new ApiError(404, "Slot not found.");
   if (slot.isBooked) throw new ApiError(409, "Booked slots cannot be deleted.");
   slot.isActive = false;
   await slot.save();
-  return slot;
+  return slot.toObject();
 }

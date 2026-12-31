@@ -62,7 +62,7 @@ async function ensureAdmin() {
 }
 
 async function run() {
-  await connectDatabase(env.mongoUri);
+  await connectDatabase(env.mongoUri, env.mongoDbName);
   await ensureAdmin();
 
   for (const dept of departments) {

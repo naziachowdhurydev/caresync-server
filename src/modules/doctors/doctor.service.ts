@@ -1,4 +1,4 @@
-import { FilterQuery, SortOrder } from "mongoose";
+import { FilterQuery, SortOrder, Types } from "mongoose";
 import { ApiError } from "../../utils/ApiError";
 import { DoctorDocument, DoctorModel } from "./doctor.model";
 import { DepartmentModel } from "../departments/department.model";
@@ -94,6 +94,9 @@ export async function listDoctors(query: DoctorQuery) {
 }
 
 export async function getDoctorById(id: string) {
+  if (!Types.ObjectId.isValid(id)) {
+    throw new ApiError(404, "Doctor not found.");
+  }
   const doctor = await DoctorModel.findById(id).populate("departmentId").lean();
   if (!doctor) throw new ApiError(404, "Doctor not found.");
   return doctor;

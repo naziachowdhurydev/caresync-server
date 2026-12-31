@@ -5,6 +5,7 @@ export type UserRole = "USER" | "OPERATOR" | "ADMIN";
 export type DoctorStatus = "PENDING" | "APPROVED" | "REJECTED" | "SUSPENDED";
 
 export type AppointmentStatus =
+  | "PENDING_PAYMENT"
   | "PENDING"
   | "CONFIRMED"
   | "IN_PROGRESS"

@@ -1,20 +1,60 @@
 import { Router } from "express";
-import crypto from "crypto";
+import { env, isProduction } from "../../config/env";
 import { authenticate } from "../../middleware/authenticate";
 import { authorize } from "../../middleware/authorize";
 import { asyncHandler } from "../../utils/asyncHandler";
 import { sendResponse } from "../../utils/sendResponse";
-import { AuthenticatedRequest } from "../../types";
 import { ApiError } from "../../utils/ApiError";
-import { AppointmentModel } from "../appointments/appointment.model";
+import { AuthenticatedRequest } from "../../types";
 import { PaymentModel } from "./payment.model";
-import { env } from "../../config/env";
-import SSLCommerzPayment from "sslcommerz-lts";
+import {
+  getPaymentStatus,
+  initiatePayment,
+  listPaymentHistory,
+  markPaymentFailedOrCancelled,
+  markPaymentPaid,
+  sanitizeGatewayDetails,
+  verifySslCommerzPayment,
+} from "./payment.service";
+import { sanitizeGatewayDetailsForLog } from "./payment.utils";
 
 export const paymentRouter = Router();
 
-function makeTransactionId() {
-  return `CS-${Date.now()}-${crypto.randomBytes(3).toString("hex").toUpperCase()}`;
+function asRecord(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return value as Record<string, unknown>;
+}
+
+function stringField(record: Record<string, unknown>, key: string): string {
+  const value = record[key];
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function withQuery(path: string, params: Record<string, string>): string {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value) query.set(key, value);
+  }
+  const queryString = query.toString();
+  return queryString ? `${path}?${queryString}` : path;
+}
+
+function clientSuccessUrl(transactionId: string): string {
+  return withQuery(`${env.clientUrl}/payment/success`, { transactionId });
+}
+
+function clientFailedUrl(transactionId: string, reason: string): string {
+  return withQuery(`${env.clientUrl}/payment/failed`, { transactionId, reason });
+}
+
+function clientCancelledUrl(transactionId: string, reason = "cancelled"): string {
+  return withQuery(`${env.clientUrl}/payment/cancelled`, { transactionId, reason });
+}
+
+function logCallbackError(context: string, error: unknown) {
+  if (isProduction) return;
+  const message = error instanceof Error ? error.message : "Unexpected error";
+  console.error(`${context}: ${sanitizeGatewayDetailsForLog(message)}`);
 }
 
 paymentRouter.post(
@@ -22,201 +62,162 @@ paymentRouter.post(
   authenticate,
   authorize("USER"),
   asyncHandler(async (req: AuthenticatedRequest, res) => {
-    const { appointmentId } = req.body as { appointmentId?: string };
-    if (!appointmentId) throw new ApiError(400, "Appointment ID is required.");
-
-    const appointment = await AppointmentModel.findById(appointmentId);
-    if (!appointment) throw new ApiError(404, "Appointment not found.");
-    if (appointment.patientId !== req.user!.id) throw new ApiError(403, "Not allowed.");
-    if (appointment.status === "CANCELLED") throw new ApiError(409, "Cancelled appointments cannot be paid.");
-    if (appointment.paymentStatus === "PAID") throw new ApiError(409, "Appointment is already paid.");
-
-    const transactionId = appointment.transactionId || makeTransactionId();
-    appointment.transactionId = transactionId;
-    await appointment.save();
-
-    const payment = await PaymentModel.findOneAndUpdate(
-      { appointmentId: appointment._id },
-      {
-        $set: {
-          appointmentId: appointment._id,
-          patientId: appointment.patientId,
-          doctorId: appointment.doctorId,
-          transactionId,
-          amount: appointment.totalAmount,
-          currency: "BDT",
-          status: "PENDING",
-          gateway: "SSLCOMMERZ",
-        },
-      },
-      { upsert: true, new: true },
-    );
-
-    if (!env.sslcommerzStoreId || !env.sslcommerzStorePassword) {
-      throw new ApiError(503, "SSLCommerz is not configured on the server.");
-    }
-
-    const sslCommerz = new SSLCommerzPayment(
-      env.sslcommerzStoreId,
-      env.sslcommerzStorePassword,
-      env.sslcommerzIsLive,
-    );
-    const gatewayJson = await sslCommerz.init({
-      total_amount: String(appointment.totalAmount),
-      currency: "BDT",
-      tran_id: transactionId,
-      success_url: `${env.betterAuthUrl}/api/payments/success`,
-      fail_url: `${env.betterAuthUrl}/api/payments/fail`,
-      cancel_url: `${env.betterAuthUrl}/api/payments/cancel`,
-      ipn_url: `${env.betterAuthUrl}/api/payments/ipn`,
-      cus_name: appointment.patientName,
-      cus_email: appointment.patientEmail,
-      cus_add1: "CareSync",
-      cus_city: "Dhaka",
-      cus_country: "Bangladesh",
-      cus_phone: "01700000000",
-      shipping_method: "NO",
-      product_name: "Doctor Consultation",
-      product_category: "Healthcare",
-      product_profile: "general",
-    });
-    if (gatewayJson.status !== "SUCCESS" || !gatewayJson.GatewayPageURL) {
-      throw new ApiError(502, "Failed to initialize SSLCommerz payment session.");
-    }
-
-    payment.gatewaySessionKey = gatewayJson.sessionkey;
-    await payment.save();
-
+    const body = asRecord(req.body);
+    const data = await initiatePayment(req.user!, body.appointmentId);
     sendResponse({
       res,
       statusCode: 200,
       message: "Payment session created successfully",
-      data: { gatewayUrl: gatewayJson.GatewayPageURL, transactionId, paymentId: String(payment._id), mode: "SSLCOMMERZ" },
+      data,
     });
   }),
 );
 
-async function markPayment(reqBody: unknown, status: "PAID" | "FAILED" | "CANCELLED") {
-  const body = (reqBody ?? {}) as Record<string, string>;
-  const tranId = body.tran_id || body.transactionId;
-  if (!tranId) throw new ApiError(400, "Transaction ID missing.");
-
-  const payment = await PaymentModel.findOne({ transactionId: tranId });
-  if (!payment) throw new ApiError(404, "Payment record not found.");
-
-  // Verify basic amount match when provided by gateway.
-  if (body.amount && Number(body.amount) !== payment.amount) {
-    throw new ApiError(400, "Payment amount mismatch.");
-  }
-
-  if (status === "PAID" && payment.status === "PAID") {
-    const existingAppointment = await AppointmentModel.findById(payment.appointmentId);
-    return { payment, appointment: existingAppointment };
-  }
-  if (payment.status === "PAID" && status !== "PAID") {
-    const existingAppointment = await AppointmentModel.findById(payment.appointmentId);
-    return { payment, appointment: existingAppointment };
-  }
-
-  payment.status = status;
-  if (status === "PAID") {
-    payment.paidAt = new Date();
-    payment.gatewayPaymentId = body.val_id || body.bank_tran_id;
-  }
-  await payment.save();
-
-  const appointment = await AppointmentModel.findById(payment.appointmentId);
-  if (appointment) {
-    appointment.paymentStatus = status;
-    if (status === "PAID") appointment.status = "CONFIRMED";
-    if (status === "CANCELLED") appointment.status = "CANCELLED";
-    appointment.transactionId = tranId;
-    await appointment.save();
-  }
-
-  return { payment, appointment };
-}
-
-async function verifySslCommerzPayment(payment: { transactionId: string; amount: number }, valId: string) {
-  if (!env.sslcommerzStoreId || !env.sslcommerzStorePassword) {
-    throw new ApiError(400, "SSLCommerz credentials are not configured.");
-  }
-
-  const sslCommerz = new SSLCommerzPayment(
-    env.sslcommerzStoreId,
-    env.sslcommerzStorePassword,
-    env.sslcommerzIsLive,
-  );
-  const result = await sslCommerz.validate({ val_id: valId });
-
-  if (
-    result.status !== "VALID" &&
-    result.status !== "VALIDATED"
-  ) {
-    throw new ApiError(400, "SSLCommerz payment validation failed.");
-  }
-  if (result.tran_id !== payment.transactionId) {
-    throw new ApiError(400, "SSLCommerz transaction ID mismatch.");
-  }
-  if (Number(result.amount) !== payment.amount) {
-    throw new ApiError(400, "SSLCommerz payment amount mismatch.");
-  }
-  if (result.currency && result.currency !== "BDT") {
-    throw new ApiError(400, "SSLCommerz payment currency mismatch.");
-  }
-}
-
 paymentRouter.post(
   "/success",
   asyncHandler(async (req, res) => {
-    const body = (req.body ?? {}) as Record<string, string>;
-    const valId = body.val_id;
-    if (valId) {
-      const payment = await PaymentModel.findOne({ transactionId: body.tran_id });
-      if (!payment) throw new ApiError(404, "Payment record not found.");
-      await verifySslCommerzPayment(payment, valId);
-    } else if (env.sslcommerzStoreId && env.sslcommerzStorePassword) {
-      throw new ApiError(400, "SSLCommerz validation ID is missing.");
+    const body = asRecord(req.body);
+    const tranId = stringField(body, "tran_id");
+    if (!tranId) {
+      res.redirect(clientFailedUrl("", "missing_transaction"));
+      return;
     }
-    const { payment } = await markPayment(req.body, "PAID");
-    res.redirect(`${env.clientUrl}/payment/success?transactionId=${encodeURIComponent(payment.transactionId)}`);
+
+    const payment = await PaymentModel.findOne({ transactionId: tranId });
+    if (!payment) {
+      res.redirect(clientFailedUrl(tranId, "payment_not_found"));
+      return;
+    }
+    if (payment.status === "PAID") {
+      res.redirect(clientSuccessUrl(tranId));
+      return;
+    }
+    if (payment.status === "REFUNDED") {
+      res.redirect(clientFailedUrl(tranId, "refunded"));
+      return;
+    }
+
+    const valId = stringField(body, "val_id");
+    if (!valId) {
+      await PaymentModel.updateOne(
+        { _id: payment._id, status: { $ne: "PAID" } },
+        {
+          $set: {
+            validationStatus: "INVALID",
+            gatewayResponse: sanitizeGatewayDetails(body),
+          },
+        },
+      );
+      res.redirect(clientFailedUrl(tranId, "missing_validation_id"));
+      return;
+    }
+
+    try {
+      const validationRecord = await verifySslCommerzPayment(payment, valId, body);
+      await markPaymentPaid(payment, validationRecord, body);
+      res.redirect(clientSuccessUrl(tranId));
+    } catch (error) {
+      logCallbackError("Payment success callback failed", error);
+      const statusCode = error instanceof ApiError ? error.statusCode : 500;
+      if (statusCode === 400) {
+        await PaymentModel.updateOne(
+          { _id: payment._id, status: { $ne: "PAID" } },
+          { $set: { validationStatus: "INVALID" } },
+        );
+      }
+      const reason =
+        statusCode === 503
+          ? "verification_unavailable"
+          : statusCode === 400
+            ? "validation_failed"
+            : "verification_error";
+      res.redirect(clientFailedUrl(tranId, reason));
+    }
   }),
 );
 
 paymentRouter.post(
   "/fail",
   asyncHandler(async (req, res) => {
-    const body = (req.body ?? {}) as Record<string, string>;
-    const tranId = body.tran_id || body.transactionId || "";
-    if (tranId) await markPayment(req.body, "FAILED").catch(() => undefined);
-    res.redirect(`${env.clientUrl}/payment/fail?transactionId=${encodeURIComponent(tranId)}`);
+    const body = asRecord(req.body);
+    const tranId = stringField(body, "tran_id");
+    let payment = null;
+    try {
+      payment = await markPaymentFailedOrCancelled(tranId, "FAILED", body);
+    } catch (error) {
+      logCallbackError("Payment fail callback failed", error);
+    }
+    if (payment?.status === "PAID") {
+      res.redirect(clientSuccessUrl(tranId));
+      return;
+    }
+    res.redirect(clientFailedUrl(tranId, "failed"));
   }),
 );
 
 paymentRouter.post(
   "/cancel",
   asyncHandler(async (req, res) => {
-    const body = (req.body ?? {}) as Record<string, string>;
-    const tranId = body.tran_id || body.transactionId || "";
-    if (tranId) await markPayment(req.body, "CANCELLED").catch(() => undefined);
-    res.redirect(`${env.clientUrl}/payment/cancel?transactionId=${encodeURIComponent(tranId)}`);
+    const body = asRecord(req.body);
+    const tranId = stringField(body, "tran_id");
+    let payment = null;
+    try {
+      payment = await markPaymentFailedOrCancelled(tranId, "CANCELLED", body);
+    } catch (error) {
+      logCallbackError("Payment cancel callback failed", error);
+    }
+    if (payment?.status === "PAID") {
+      res.redirect(clientSuccessUrl(tranId));
+      return;
+    }
+    res.redirect(clientCancelledUrl(tranId, "cancelled"));
   }),
 );
 
 paymentRouter.post(
   "/ipn",
   asyncHandler(async (req, res) => {
-    const body = (req.body ?? {}) as Record<string, string>;
-    const transactionId = body.tran_id || body.transactionId;
-    const valId = body.val_id;
-    if (!transactionId) throw new ApiError(400, "Transaction ID missing.");
-    if (!valId) throw new ApiError(400, "SSLCommerz validation ID missing.");
+    const body = asRecord(req.body);
+    const tranId = stringField(body, "tran_id");
+    const valId = stringField(body, "val_id");
+    if (!tranId || !valId) {
+      throw new ApiError(400, "SSLCommerz transaction ID and validation ID are required.");
+    }
+    const payment = await PaymentModel.findOne({ transactionId: tranId });
+    if (!payment) {
+      throw new ApiError(404, "Payment record not found.");
+    }
+    if (payment.status === "PAID") {
+      sendResponse({
+        res,
+        statusCode: 200,
+        message: "SSLCommerz IPN already processed",
+        data: { transactionId: tranId, status: "PAID" },
+      });
+      return;
+    }
+    if (payment.status === "REFUNDED") {
+      throw new ApiError(409, "Refunded payments cannot be processed.");
+    }
 
-    const payment = await PaymentModel.findOne({ transactionId });
-    if (!payment) throw new ApiError(404, "Payment record not found.");
-    await verifySslCommerzPayment(payment, valId);
-    await markPayment(req.body, "PAID");
-    sendResponse({ res, statusCode: 200, message: "SSLCommerz IPN processed successfully.", data: { transactionId } });
+    try {
+      const validationRecord = await verifySslCommerzPayment(payment, valId, body);
+      const { payment: paidPayment } = await markPaymentPaid(payment, validationRecord, body);
+      sendResponse({
+        res,
+        statusCode: 200,
+        message: "SSLCommerz IPN processed successfully",
+        data: { transactionId: tranId, status: paidPayment.status },
+      });
+    } catch (error) {
+      if (error instanceof ApiError && error.statusCode === 400) {
+        await PaymentModel.updateOne(
+          { _id: payment._id, status: { $ne: "PAID" } },
+          { $set: { validationStatus: "INVALID" } },
+        );
+      }
+      throw error;
+    }
   }),
 );
 
@@ -225,7 +226,26 @@ paymentRouter.get(
   authenticate,
   authorize("USER"),
   asyncHandler(async (req: AuthenticatedRequest, res) => {
-    const data = await PaymentModel.find({ patientId: req.user!.id }).sort({ createdAt: -1 }).lean();
-    sendResponse({ res, statusCode: 200, message: "Payment history retrieved successfully", data });
+    const data = await listPaymentHistory(req.user!.id);
+    sendResponse({
+      res,
+      statusCode: 200,
+      message: "Payment history retrieved successfully",
+      data,
+    });
+  }),
+);
+
+paymentRouter.get(
+  "/status/:transactionId",
+  authenticate,
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const data = await getPaymentStatus(req.user!, req.params.transactionId);
+    sendResponse({
+      res,
+      statusCode: 200,
+      message: "Payment status retrieved successfully",
+      data,
+    });
   }),
 );

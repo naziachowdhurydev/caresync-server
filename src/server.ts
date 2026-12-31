@@ -5,7 +5,7 @@ import { env } from "./config/env";
 
 async function bootstrap(): Promise<void> {
   try {
-    await connectDatabase(env.mongoUri);
+    await connectDatabase(env.mongoUri, env.mongoDbName);
     const auth = getAuth();
     const app = createApp(auth);
 

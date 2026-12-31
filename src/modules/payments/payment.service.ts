@@ -90,7 +90,7 @@ function getGatewayClient(): SSLCommerzPayment {
 
 function getPaymentCallbackBaseUrl(): string {
   const baseUrl = env.serverUrl;
-  if (isProduction && isLocalhostUrl(baseUrl)) {
+  if (isProduction && (isLocalhostUrl(baseUrl) || !baseUrl.startsWith("https://"))) {
     throw new ApiError(
       503,
       "Online payment is currently unavailable because the payment callback URL is not configured for production.",

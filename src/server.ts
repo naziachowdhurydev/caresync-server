@@ -12,7 +12,7 @@ async function bootstrap(): Promise<void> {
     const auth = getAuth();
     const app = createApp(auth);
 
-    app.listen(env.port, () => {
+    app.listen(env.port, "0.0.0.0", () => {
       console.log(`CareSync server listening on port ${env.port}`);
     });
   } catch (error) {

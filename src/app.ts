@@ -84,18 +84,16 @@ export function createApp(auth: AuthInstance): Application {
   const app = express();
 
   app.disable("x-powered-by");
+  if (env.nodeEnv === "production") {
+    app.set("trust proxy", 1);
+  }
   app.use(securityHeaders);
   app.use(sensitiveRateLimit);
-
-  const allowedOrigins = env.clientUrl
-    .split(",")
-    .map((origin) => origin.trim())
-    .filter(Boolean);
 
   app.use(
     cors({
       origin(origin, callback) {
-        if (!origin || allowedOrigins.includes(origin)) {
+        if (!origin || env.corsOrigins.includes(origin)) {
           callback(null, true);
           return;
         }
@@ -113,7 +111,7 @@ export function createApp(auth: AuthInstance): Application {
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
 
-  app.get("/api/health", (_req, res) => {
+  app.get(["/health", "/api/health"], (_req, res) => {
     res.status(200).json({
       success: true,
       message: "CareSync API is running",

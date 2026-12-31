@@ -9,6 +9,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "lint": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
     "seed": "tsx src/scripts/seed.ts"
   },
   "dependencies": {

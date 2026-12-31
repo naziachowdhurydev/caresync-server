@@ -3,13 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 
 function resolveEnvPath(): string | null {
-  // Resolve from the server package root so scripts started from another cwd
-  // still load CareSync-Server/.env. In production, hosting env vars are used.
-  const candidates = [
-    path.resolve(__dirname, "../../.env"),
-    path.resolve(process.cwd(), ".env"),
-  ];
-  return candidates.find((candidate) => fs.existsSync(candidate)) ?? null;
+  const serverEnvPath = path.resolve(__dirname, "../../.env");
+  return fs.existsSync(serverEnvPath) ? serverEnvPath : null;
 }
 
 const envPath = resolveEnvPath();
@@ -55,6 +50,37 @@ function required(name: string): string {
   return value;
 }
 
+function parseOrigins(values: Array<string | undefined>): string[] {
+  const origins = new Set<string>();
+  for (const value of values) {
+    for (const candidate of clean(value).split(",")) {
+      const trimmed = candidate.trim();
+      if (!trimmed) continue;
+
+      let parsed: URL;
+      try {
+        parsed = new URL(trimmed);
+      } catch {
+        throw new Error("CORS origins must be valid HTTP or HTTPS origins.");
+      }
+
+      if (
+        (parsed.protocol !== "http:" && parsed.protocol !== "https:") ||
+        parsed.username ||
+        parsed.password ||
+        parsed.pathname !== "/" ||
+        parsed.search ||
+        parsed.hash
+      ) {
+        throw new Error("CORS origins must contain only an HTTP or HTTPS origin.");
+      }
+
+      origins.add(parsed.origin);
+    }
+  }
+  return [...origins];
+}
+
 export function isLocalhostUrl(value: string): boolean {
   try {
     const hostname = new URL(value).hostname.toLowerCase();
@@ -70,17 +96,35 @@ export function isLocalhostUrl(value: string): boolean {
 }
 
 const port = parsePositiveInt(process.env.PORT, 5000);
-const betterAuthUrl = (clean(process.env.BETTER_AUTH_URL) || `http://localhost:${port}`).replace(/\/$/, "");
-const serverUrl = (clean(process.env.SERVER_URL) || betterAuthUrl).replace(/\/$/, "");
-const clientUrl = (clean(process.env.CLIENT_URL) || "http://localhost:3000").replace(/\/$/, "");
+const nodeEnv = clean(process.env.NODE_ENV) || "development";
+const serverUrl = (
+  clean(process.env.SERVER_URL) ||
+  clean(process.env.BETTER_AUTH_URL) ||
+  (nodeEnv === "production" ? "" : `http://localhost:${port}`)
+).replace(/\/$/, "");
+const betterAuthUrl = (
+  clean(process.env.BETTER_AUTH_URL) ||
+  serverUrl ||
+  (nodeEnv === "production" ? "" : `http://localhost:${port}`)
+).replace(/\/$/, "");
+const frontendUrlConfig =
+  clean(process.env.FRONTEND_URL) ||
+  clean(process.env.CLIENT_URL) ||
+  (nodeEnv === "production" ? "" : "http://localhost:3000");
+const frontendUrl = frontendUrlConfig.split(",")[0]?.trim() ?? "";
+const corsOrigins = parseOrigins([frontendUrlConfig, process.env.CORS_ORIGIN]);
+if (nodeEnv === "production" && corsOrigins.some(isLocalhostUrl)) {
+  throw new Error("Production CORS origins must not use localhost.");
+}
 const sslcommerzStoreId = credential("SSLCOMMERZ_STORE_ID");
 const sslcommerzStorePassword = credential("SSLCOMMERZ_STORE_PASSWORD");
 const sslcommerzIsLive = parseBoolean(process.env.SSLCOMMERZ_IS_LIVE);
 
 export const env = {
-  nodeEnv: clean(process.env.NODE_ENV) || "development",
+  nodeEnv,
   port,
-  clientUrl,
+  clientUrl: frontendUrl ? parseOrigins([frontendUrl])[0] : "",
+  corsOrigins,
   serverUrl,
   mongoUri: required("MONGODB_URI"),
   mongoDbName: clean(process.env.MONGODB_DB_NAME) || "caresync",

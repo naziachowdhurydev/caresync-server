@@ -21,7 +21,7 @@ export function getAuth() {
     appName: "CareSync",
     baseURL: env.betterAuthUrl,
     secret: env.betterAuthSecret,
-    trustedOrigins: [env.clientUrl],
+    trustedOrigins: env.corsOrigins,
     database: mongodbAdapter(authDb),
     emailAndPassword: {
       enabled: true,

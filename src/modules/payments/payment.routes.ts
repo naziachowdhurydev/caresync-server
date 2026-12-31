@@ -130,7 +130,9 @@ paymentRouter.post(
           ? "verification_unavailable"
           : statusCode === 400
             ? "validation_failed"
-            : "verification_error";
+            : statusCode === 409
+              ? "not_eligible"
+              : "verification_error";
       res.redirect(clientFailedUrl(tranId, reason));
     }
   }),

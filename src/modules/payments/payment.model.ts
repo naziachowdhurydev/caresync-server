@@ -15,6 +15,7 @@ export interface PaymentDocument {
   gateway: "SSLCOMMERZ";
   gatewaySessionKey?: string;
   gatewayUrl?: string;
+  initiationLeaseUntil?: Date;
   gatewayPaymentId?: string;
   gatewayReference?: string;
   gatewayResponse?: Record<string, unknown>;
@@ -46,6 +47,7 @@ const paymentSchema = new Schema<PaymentDocument>(
     gateway: { type: String, enum: ["SSLCOMMERZ"], default: "SSLCOMMERZ" },
     gatewaySessionKey: { type: String },
     gatewayUrl: { type: String },
+    initiationLeaseUntil: { type: Date },
     gatewayPaymentId: { type: String },
     gatewayReference: { type: String },
     gatewayResponse: { type: Schema.Types.Mixed },

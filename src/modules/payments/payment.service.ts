@@ -1,13 +1,17 @@
 import { HydratedDocument, Types } from "mongoose";
 import SSLCommerzPayment from "sslcommerz-lts";
-import { env } from "../../config/env";
+import { env, isLocalhostUrl, isProduction } from "../../config/env";
 import { AuthUser } from "../../types";
 import { ApiError } from "../../utils/ApiError";
 import { AppointmentModel } from "../appointments/appointment.model";
 import { releaseExpiredHolds } from "../appointments/appointment.service";
 import { SlotModel } from "../slots/slot.model";
 import { PaymentDocument, PaymentModel } from "./payment.model";
-import { calculatePaymentAmounts, makeTransactionId } from "./payment.utils";
+import {
+  calculatePaymentAmounts,
+  makeTransactionId,
+  sanitizeGatewayDetailsForLog,
+} from "./payment.utils";
 
 const GATEWAY_RESPONSE_KEYS = [
   "status",
@@ -26,6 +30,8 @@ const GATEWAY_RESPONSE_KEYS = [
 ] as const;
 
 type JsonRecord = Record<string, unknown>;
+
+let sslCommerzClient: SSLCommerzPayment | null = null;
 
 function asRecord(value: unknown): JsonRecord | null {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
@@ -60,13 +66,37 @@ function assertGatewayConfigured(): void {
   }
 }
 
-function getGatewayClient(): SSLCommerzPayment {
-  assertGatewayConfigured();
-  return new SSLCommerzPayment(
+export function initializePaymentService(): boolean {
+  if (!env.sslcommerzStoreId || !env.sslcommerzStorePassword) {
+    sslCommerzClient = null;
+    return false;
+  }
+  sslCommerzClient = new SSLCommerzPayment(
     env.sslcommerzStoreId,
     env.sslcommerzStorePassword,
     env.sslcommerzIsLive,
   );
+  return true;
+}
+
+function getGatewayClient(): SSLCommerzPayment {
+  assertGatewayConfigured();
+  return sslCommerzClient ?? (sslCommerzClient = new SSLCommerzPayment(
+    env.sslcommerzStoreId,
+    env.sslcommerzStorePassword,
+    env.sslcommerzIsLive,
+  ));
+}
+
+function getPaymentCallbackBaseUrl(): string {
+  const baseUrl = env.serverUrl;
+  if (isProduction && isLocalhostUrl(baseUrl)) {
+    throw new ApiError(
+      503,
+      "Online payment is currently unavailable because the payment callback URL is not configured for production.",
+    );
+  }
+  return baseUrl;
 }
 
 function amountsMatch(a: number, b: number): boolean {
@@ -142,7 +172,7 @@ export async function verifySslCommerzPayment(
   }
 
   const verifiedValId = asString(record.val_id);
-  if (verifiedValId && verifiedValId !== valId) {
+  if (!verifiedValId || verifiedValId !== valId) {
     throw new ApiError(400, "SSLCommerz validation ID mismatch.");
   }
 
@@ -155,7 +185,10 @@ export async function verifySslCommerzPayment(
   }
 
   const currency = asString(record.currency).toUpperCase();
-  if (currency && currency !== payment.currency.toUpperCase()) {
+  if (!currency) {
+    throw new ApiError(400, "SSLCommerz verification response did not include a currency.");
+  }
+  if (currency !== payment.currency.toUpperCase()) {
     throw new ApiError(400, "SSLCommerz payment currency mismatch.");
   }
 
@@ -180,6 +213,43 @@ export async function markPaymentPaid(
   callbackBody: JsonRecord,
 ) {
   const now = new Date();
+  // Release appointments whose payment hold has already elapsed before confirming anything.
+  await releaseExpiredHolds(now);
+
+  const appointment = await AppointmentModel.findById(payment.appointmentId);
+  if (!appointment) {
+    throw new ApiError(404, "Appointment not found.");
+  }
+  if (
+    appointment.patientId !== payment.patientId ||
+    String(appointment.doctorId) !== String(payment.doctorId)
+  ) {
+    throw new ApiError(403, "Payment does not match the appointment.");
+  }
+  if (
+    appointment.status === "CANCELLED" ||
+    appointment.paymentStatus === "CANCELLED" ||
+    appointment.paymentStatus === "REFUNDED"
+  ) {
+    throw new ApiError(409, "This appointment is no longer eligible for payment.");
+  }
+  if (
+    appointment.paymentStatus === "PAID" &&
+    appointment.paymentId &&
+    String(appointment.paymentId) !== String(payment._id)
+  ) {
+    throw new ApiError(409, "This appointment has already been paid.");
+  }
+  const holdExpiredAt = appointment.paymentExpiresAt
+    ? new Date(appointment.paymentExpiresAt).getTime()
+    : appointment.createdAt.getTime() + env.paymentHoldMinutes * 60_000;
+  if (
+    appointment.paymentStatus !== "PAID" &&
+    (!Number.isFinite(holdExpiredAt) || holdExpiredAt <= now.getTime())
+  ) {
+    throw new ApiError(409, "Your payment hold has expired. Please select another slot.");
+  }
+
   const valId =
     asString(callbackBody.val_id) || asString(validationRecord.val_id) || undefined;
   const bankTranId =
@@ -189,7 +259,7 @@ export async function markPaymentPaid(
   const gatewayResponse = sanitizeGatewayDetails(validationRecord);
 
   const updatedPayment = await PaymentModel.findOneAndUpdate(
-    { _id: payment._id, status: { $nin: ["PAID", "REFUNDED"] } },
+    { _id: payment._id, status: "PENDING" },
     {
       $set: {
         status: "PAID",
@@ -211,7 +281,7 @@ export async function markPaymentPaid(
     throw new ApiError(409, "Refunded payments cannot be marked as paid.");
   }
   if (paidPayment.status !== "PAID") {
-    throw new ApiError(409, "Payment could not be marked as paid.");
+    throw new ApiError(409, "Payment is no longer awaiting completion.");
   }
 
   await PaymentModel.updateMany(
@@ -223,8 +293,22 @@ export async function markPaymentPaid(
     { $set: { status: "CANCELLED", cancelledAt: now } },
   );
 
+  const holdCutoff = new Date(now.getTime() - env.paymentHoldMinutes * 60_000);
   const updatedAppointment = await AppointmentModel.findOneAndUpdate(
-    { _id: paidPayment.appointmentId },
+    {
+      _id: paidPayment.appointmentId,
+      patientId: paidPayment.patientId,
+      doctorId: paidPayment.doctorId,
+      status: { $in: ["PENDING_PAYMENT", "PENDING", "CONFIRMED", "IN_PROGRESS", "COMPLETED"] },
+      $or: [
+        { paymentStatus: "PAID" },
+        { paymentExpiresAt: { $gt: now } },
+        {
+          paymentExpiresAt: { $exists: false },
+          createdAt: { $gt: holdCutoff },
+        },
+      ],
+    },
     [
       {
         $set: {
@@ -248,11 +332,21 @@ export async function markPaymentPaid(
     { new: true },
   );
 
+  if (!updatedAppointment) {
+    if (updatedPayment) {
+      // Appointment was cancelled or its hold lapsed concurrently; never confirm it.
+      await PaymentModel.updateOne(
+        { _id: paidPayment._id, status: "PAID" },
+        { $set: { status: "CANCELLED", cancelledAt: now, validationStatus: "VALID" } },
+      );
+    }
+    throw new ApiError(409, "This appointment is no longer eligible for payment.");
+  }
+
   if (
-    updatedAppointment &&
-    (updatedAppointment.status === "CONFIRMED" ||
-      updatedAppointment.status === "IN_PROGRESS" ||
-      updatedAppointment.status === "COMPLETED")
+    updatedAppointment.status === "CONFIRMED" ||
+    updatedAppointment.status === "IN_PROGRESS" ||
+    updatedAppointment.status === "COMPLETED"
   ) {
     await SlotModel.updateOne(
       { _id: updatedAppointment.slotId, isActive: true },
@@ -307,6 +401,7 @@ export async function initiatePayment(user: AuthUser, rawAppointmentId: unknown)
   }
 
   assertGatewayConfigured();
+  const callbackBaseUrl = getPaymentCallbackBaseUrl();
 
   const amounts = calculatePaymentAmounts(Number(appointment.totalAmount));
   if (!Number.isFinite(amounts.totalAmount) || amounts.totalAmount < 0) {
@@ -343,9 +438,56 @@ export async function initiatePayment(user: AuthUser, rawAppointmentId: unknown)
     }
   }
 
+  if (!payment) {
+    throw new ApiError(409, "A payment session is already being created. Please try again shortly.");
+  }
+
+  if (payment.gatewayUrl) {
+    if (payment.amount !== amounts.totalAmount) {
+      throw new ApiError(409, "The appointment amount changed. Please contact support before paying.");
+    }
+    return {
+      gatewayUrl: payment.gatewayUrl,
+      transactionId: payment.transactionId,
+      paymentId: String(payment._id),
+      appointmentId: String(appointment._id),
+      bookingReference: appointment.bookingReference ?? null,
+      amount: payment.amount,
+      currency: payment.currency,
+      expiresAt: appointment.paymentExpiresAt?.toISOString() ?? null,
+      mode: "SSLCOMMERZ",
+    };
+  }
+
   if (payment.amount !== amounts.totalAmount) {
     payment.amount = amounts.totalAmount;
+    await payment.save();
   }
+
+  const claimTime = new Date();
+  const claimedPayment = await PaymentModel.findOneAndUpdate(
+    {
+      _id: payment._id,
+      status: "PENDING",
+      $and: [
+        {
+          $or: [
+            { initiationLeaseUntil: { $exists: false } },
+            { initiationLeaseUntil: { $lte: claimTime } },
+          ],
+        },
+        {
+          $or: [{ gatewayUrl: { $exists: false } }, { gatewayUrl: "" }],
+        },
+      ],
+    },
+    { $set: { initiationLeaseUntil: new Date(claimTime.getTime() + 60_000) } },
+    { new: true },
+  );
+  if (!claimedPayment) {
+    throw new ApiError(409, "A payment session is already being created. Please try again shortly.");
+  }
+  payment = claimedPayment;
 
   if (
     appointment.transactionId !== payment.transactionId ||
@@ -364,14 +506,15 @@ export async function initiatePayment(user: AuthUser, rawAppointmentId: unknown)
       total_amount: amounts.totalAmount.toFixed(2),
       currency: payment.currency,
       tran_id: payment.transactionId,
-      success_url: `${env.serverUrl}/api/payments/success`,
-      fail_url: `${env.serverUrl}/api/payments/fail`,
-      cancel_url: `${env.serverUrl}/api/payments/cancel`,
-      ipn_url: `${env.serverUrl}/api/payments/ipn`,
+      success_url: `${callbackBaseUrl}/api/payments/success`,
+      fail_url: `${callbackBaseUrl}/api/payments/fail`,
+      cancel_url: `${callbackBaseUrl}/api/payments/cancel`,
+      ipn_url: `${callbackBaseUrl}/api/payments/ipn`,
       productcategory: "Healthcare",
       product_category: "Healthcare",
       product_name: "Doctor Consultation",
       product_profile: "general",
+      emi_option: 0,
       cus_name: appointment.patientName || user.name || "Patient",
       cus_email: appointment.patientEmail || user.email,
       cus_add1: "CareSync",
@@ -384,10 +527,15 @@ export async function initiatePayment(user: AuthUser, rawAppointmentId: unknown)
       value_b: user.id,
       value_d: String(payment._id),
     });
-  } catch {
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "Gateway request failed";
+    console.error(
+      `SSLCommerz session initialization failed: ${sanitizeGatewayDetailsForLog(message)}`,
+    );
     payment.status = "FAILED";
     payment.failedAt = new Date();
     payment.gatewayResponse = { error: "Gateway request failed" };
+    payment.initiationLeaseUntil = undefined;
     await payment.save();
     throw new ApiError(502, "Could not start the payment session. Please try again.");
   }
@@ -400,9 +548,16 @@ export async function initiatePayment(user: AuthUser, rawAppointmentId: unknown)
     typeof gatewayRecord.GatewayPageURL !== "string" ||
     !gatewayRecord.GatewayPageURL
   ) {
+    const failureDetail = asString(gatewayRecord?.failedreason) || asString(gatewayRecord?.status);
+    if (failureDetail) {
+      console.error(
+        `SSLCommerz session rejected: ${sanitizeGatewayDetailsForLog(failureDetail)}`,
+      );
+    }
     payment.status = "FAILED";
     payment.failedAt = new Date();
     payment.gatewayResponse = sanitizeGatewayDetails(gatewayRecord);
+    payment.initiationLeaseUntil = undefined;
     await payment.save();
     throw new ApiError(
       502,
@@ -416,6 +571,7 @@ export async function initiatePayment(user: AuthUser, rawAppointmentId: unknown)
     typeof gatewayRecord.sessionkey === "string" ? gatewayRecord.sessionkey : undefined;
   payment.gatewayUrl = gatewayRecord.GatewayPageURL;
   payment.gatewayResponse = sanitizeGatewayDetails(gatewayRecord);
+  payment.initiationLeaseUntil = undefined;
   await payment.save();
 
   return {

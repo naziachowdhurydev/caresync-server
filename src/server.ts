@@ -1,10 +1,13 @@
-import { createApp } from "./app";
+import { env, logPaymentConfiguration } from "./config/env";
 import { getAuth } from "./config/auth";
 import { connectDatabase } from "./config/db";
-import { env } from "./config/env";
+import { initializePaymentService } from "./modules/payments/payment.service";
+import { createApp } from "./app";
 
 async function bootstrap(): Promise<void> {
   try {
+    const paymentServiceInitialized = initializePaymentService();
+    logPaymentConfiguration(paymentServiceInitialized);
     await connectDatabase(env.mongoUri, env.mongoDbName);
     const auth = getAuth();
     const app = createApp(auth);

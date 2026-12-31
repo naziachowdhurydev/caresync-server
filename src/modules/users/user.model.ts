@@ -1,4 +1,4 @@
-import { Schema, model, models , Model } from "mongoose";
+import mongoose, { Schema, model, Model } from "mongoose";
 
 export interface UserDocument {
   _id: string;
@@ -30,4 +30,4 @@ const userSchema = new Schema<UserDocument>(
   { timestamps: true, collection: "user" },
 );
 
-export const UserModel: Model<UserDocument> = (models.User as Model<UserDocument>) || model<UserDocument>("User", userSchema);
+export const UserModel: Model<UserDocument> = (mongoose.models.User as Model<UserDocument>) || model<UserDocument>("User", userSchema);

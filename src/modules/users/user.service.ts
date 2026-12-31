@@ -1,6 +1,6 @@
-import { ApiError } from "../../utils/ApiError";
-import { UserModel } from "./user.model";
-import { DoctorModel } from "../doctors/doctor.model";
+import { ApiError } from "../../utils/ApiError.js";
+import { UserModel } from "./user.model.js";
+import { DoctorModel } from "../doctors/doctor.model.js";
 
 export async function getMe(userId: string) {
   const user = await UserModel.findById(userId).lean();

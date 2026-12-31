@@ -1,8 +1,8 @@
 import { NextFunction, Response } from "express";
 import { fromNodeHeaders } from "better-auth/node";
-import { getAuth } from "../config/auth";
-import { ApiError } from "../utils/ApiError";
-import { AuthenticatedRequest, AuthUser, UserRole } from "../types";
+import { getAuth } from "../config/auth.js";
+import { ApiError } from "../utils/ApiError.js";
+import { AuthenticatedRequest, AuthUser, UserRole } from "../types/index.js";
 
 export async function authenticate(
   req: AuthenticatedRequest,

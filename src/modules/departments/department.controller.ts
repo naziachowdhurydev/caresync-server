@@ -1,13 +1,13 @@
 import { Request, Response } from "express";
-import { asyncHandler } from "../../utils/asyncHandler";
-import { sendResponse } from "../../utils/sendResponse";
+import { asyncHandler } from "../../utils/asyncHandler.js";
+import { sendResponse } from "../../utils/sendResponse.js";
 import {
   createDepartment,
   deleteDepartment,
   listAllDepartments,
   listDepartments,
   updateDepartment,
-} from "./department.service";
+} from "./department.service.js";
 
 export const getDepartments = asyncHandler(async (_req: Request, res: Response) => {
   const data = await listDepartments();

@@ -1,6 +1,6 @@
 import { NextFunction, Response } from "express";
-import { ApiError } from "../utils/ApiError";
-import { AuthenticatedRequest, UserRole } from "../types";
+import { ApiError } from "../utils/ApiError.js";
+import { AuthenticatedRequest, UserRole } from "../types/index.js";
 
 export function authorize(...roles: UserRole[]) {
   return (req: AuthenticatedRequest, _res: Response, next: NextFunction): void => {

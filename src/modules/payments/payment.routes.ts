@@ -1,12 +1,12 @@
 import { Router } from "express";
-import { env, isProduction } from "../../config/env";
-import { authenticate } from "../../middleware/authenticate";
-import { authorize } from "../../middleware/authorize";
-import { asyncHandler } from "../../utils/asyncHandler";
-import { sendResponse } from "../../utils/sendResponse";
-import { ApiError } from "../../utils/ApiError";
-import { AuthenticatedRequest } from "../../types";
-import { PaymentModel } from "./payment.model";
+import { env, isProduction } from "../../config/env.js";
+import { authenticate } from "../../middleware/authenticate.js";
+import { authorize } from "../../middleware/authorize.js";
+import { asyncHandler } from "../../utils/asyncHandler.js";
+import { sendResponse } from "../../utils/sendResponse.js";
+import { ApiError } from "../../utils/ApiError.js";
+import { AuthenticatedRequest } from "../../types/index.js";
+import { PaymentModel } from "./payment.model.js";
 import {
   getPaymentStatus,
   initiatePayment,
@@ -15,8 +15,8 @@ import {
   markPaymentPaid,
   sanitizeGatewayDetails,
   verifySslCommerzPayment,
-} from "./payment.service";
-import { sanitizeGatewayDetailsForLog } from "./payment.utils";
+} from "./payment.service.js";
+import { sanitizeGatewayDetailsForLog } from "./payment.utils.js";
 
 export const paymentRouter = Router();
 

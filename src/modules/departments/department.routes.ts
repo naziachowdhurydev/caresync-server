@@ -1,13 +1,13 @@
 import { Router } from "express";
-import { authenticate } from "../../middleware/authenticate";
-import { authorize } from "../../middleware/authorize";
+import { authenticate } from "../../middleware/authenticate.js";
+import { authorize } from "../../middleware/authorize.js";
 import {
   getAllDepartments,
   getDepartments,
   patchDepartment,
   postDepartment,
   removeDepartment,
-} from "./department.controller";
+} from "./department.controller.js";
 
 export const departmentRouter = Router();
 

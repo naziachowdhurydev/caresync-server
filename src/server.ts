@@ -1,8 +1,8 @@
-import { env, logPaymentConfiguration } from "./config/env";
-import { getAuth } from "./config/auth";
-import { connectDatabase } from "./config/db";
-import { initializePaymentService } from "./modules/payments/payment.service";
-import { createApp } from "./app";
+import { env, logPaymentConfiguration } from "./config/env.js";
+import { getAuth } from "./config/auth.js";
+import { connectDatabase } from "./config/db.js";
+import { initializePaymentService } from "./modules/payments/payment.service.js";
+import { createApp } from "./createApp.js";
 
 async function bootstrap(): Promise<void> {
   try {

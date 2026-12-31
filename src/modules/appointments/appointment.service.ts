@@ -1,21 +1,21 @@
 import { Types } from "mongoose";
-import { env } from "../../config/env";
-import { AuthUser } from "../../types";
-import { ApiError } from "../../utils/ApiError";
-import { isSlotInPast } from "../../utils/dateTime";
-import { DoctorModel } from "../doctors/doctor.model";
-import { PaymentModel } from "../payments/payment.model";
+import { env } from "../../config/env.js";
+import { AuthUser } from "../../types/index.js";
+import { ApiError } from "../../utils/ApiError.js";
+import { isSlotInPast } from "../../utils/dateTime.js";
+import { DoctorModel } from "../doctors/doctor.model.js";
+import { PaymentModel } from "../payments/payment.model.js";
 import {
   calculatePaymentAmounts,
   makeBookingReference,
   makeTransactionId,
-} from "../payments/payment.utils";
-import { SlotModel } from "../slots/slot.model";
+} from "../payments/payment.utils.js";
+import { SlotModel } from "../slots/slot.model.js";
 import {
   ACTIVE_APPOINTMENT_STATUSES,
   AppointmentModel,
   AppointmentStatus,
-} from "./appointment.model";
+} from "./appointment.model.js";
 
 export const SLOT_UNAVAILABLE_MESSAGE =
   "This appointment slot is no longer available. Please select another slot.";

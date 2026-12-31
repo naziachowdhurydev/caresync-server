@@ -1,13 +1,13 @@
 import "dotenv/config";
 import mongoose from "mongoose";
-import { getAuth } from "../config/auth";
-import { connectDatabase, disconnectDatabase } from "../config/db";
-import { env } from "../config/env";
-import { DepartmentModel } from "../modules/departments/department.model";
-import { DoctorModel } from "../modules/doctors/doctor.model";
-import { SlotModel } from "../modules/slots/slot.model";
-import { ReviewModel } from "../modules/reviews/review.model";
-import { UserModel } from "../modules/users/user.model";
+import { getAuth } from "../config/auth.js";
+import { connectDatabase, disconnectDatabase } from "../config/db.js";
+import { env } from "../config/env.js";
+import { DepartmentModel } from "../modules/departments/department.model.js";
+import { DoctorModel } from "../modules/doctors/doctor.model.js";
+import { SlotModel } from "../modules/slots/slot.model.js";
+import { ReviewModel } from "../modules/reviews/review.model.js";
+import { UserModel } from "../modules/users/user.model.js";
 
 const departments = [
   { name: "Cardiology", slug: "cardiology", description: "Heart and cardiovascular care from trusted specialists.", icon: "HeartPulse", imageUrl: "https://images.unsplash.com/photo-1628348068343-c6a848d2b6dd?w=1200&q=80&auto=format&fit=crop" },

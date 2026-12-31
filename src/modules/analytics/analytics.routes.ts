@@ -1,13 +1,13 @@
 import { Router } from "express";
 import mongoose from "mongoose";
-import { authenticate } from "../../middleware/authenticate";
-import { authorize } from "../../middleware/authorize";
-import { asyncHandler } from "../../utils/asyncHandler";
-import { sendResponse } from "../../utils/sendResponse";
-import { AuthenticatedRequest } from "../../types";
-import { AppointmentModel } from "../appointments/appointment.model";
-import { DoctorModel } from "../doctors/doctor.model";
-import { ApiError } from "../../utils/ApiError";
+import { authenticate } from "../../middleware/authenticate.js";
+import { authorize } from "../../middleware/authorize.js";
+import { asyncHandler } from "../../utils/asyncHandler.js";
+import { sendResponse } from "../../utils/sendResponse.js";
+import { AuthenticatedRequest } from "../../types/index.js";
+import { AppointmentModel } from "../appointments/appointment.model.js";
+import { DoctorModel } from "../doctors/doctor.model.js";
+import { ApiError } from "../../utils/ApiError.js";
 
 export const analyticsRouter = Router();
 

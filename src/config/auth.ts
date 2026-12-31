@@ -2,7 +2,7 @@ import { betterAuth } from "better-auth";
 import { mongodbAdapter } from "better-auth/adapters/mongodb";
 import type { Db } from "mongodb";
 import mongoose from "mongoose";
-import { env } from "./env";
+import { env } from "./env.js";
 
 function sanitizeRole(value: unknown): "USER" | "OPERATOR" {
   return value === "OPERATOR" ? "OPERATOR" : "USER";

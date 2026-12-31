@@ -1,6 +1,6 @@
 import { Router } from "express";
-import { authenticate } from "../../middleware/authenticate";
-import { getMyProfile, patchMyProfile } from "./user.controller";
+import { authenticate } from "../../middleware/authenticate.js";
+import { getMyProfile, patchMyProfile } from "./user.controller.js";
 
 export const userRouter = Router();
 

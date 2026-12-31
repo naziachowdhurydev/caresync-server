@@ -1,5 +1,5 @@
-import { ApiError } from "../../utils/ApiError";
-import { DepartmentModel } from "./department.model";
+import { ApiError } from "../../utils/ApiError.js";
+import { DepartmentModel } from "./department.model.js";
 
 export interface DepartmentPayload {
   name: string;

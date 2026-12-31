@@ -1,14 +1,14 @@
 import { Router } from "express";
-import { authenticate } from "../../middleware/authenticate";
-import { authorize } from "../../middleware/authorize";
-import { asyncHandler } from "../../utils/asyncHandler";
-import { sendResponse } from "../../utils/sendResponse";
-import { UserModel } from "../users/user.model";
-import { DoctorModel } from "../doctors/doctor.model";
-import { AppointmentModel } from "../appointments/appointment.model";
-import { PaymentModel } from "../payments/payment.model";
-import { ApiError } from "../../utils/ApiError";
-import { DepartmentModel } from "../departments/department.model";
+import { authenticate } from "../../middleware/authenticate.js";
+import { authorize } from "../../middleware/authorize.js";
+import { asyncHandler } from "../../utils/asyncHandler.js";
+import { sendResponse } from "../../utils/sendResponse.js";
+import { UserModel } from "../users/user.model.js";
+import { DoctorModel } from "../doctors/doctor.model.js";
+import { AppointmentModel } from "../appointments/appointment.model.js";
+import { PaymentModel } from "../payments/payment.model.js";
+import { ApiError } from "../../utils/ApiError.js";
+import { DepartmentModel } from "../departments/department.model.js";
 import { Types } from "mongoose";
 
 export const adminRouter = Router();

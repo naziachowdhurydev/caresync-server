@@ -1,22 +1,22 @@
 import cors from "cors";
 import express, { Application, NextFunction, Request, Response } from "express";
 import { toNodeHandler } from "better-auth/node";
-import { AuthInstance } from "./config/auth";
-import { env } from "./config/env";
-import { errorHandler, notFoundHandler } from "./middleware/errorHandler";
-import { departmentRouter } from "./modules/departments/department.routes";
-import { doctorRouter } from "./modules/doctors/doctor.routes";
-import { userRouter } from "./modules/users/user.routes";
-import { savedDoctorRouter } from "./modules/users/savedDoctor.routes";
-import { contactRouter } from "./modules/contact/contact.routes";
-import { slotRouter } from "./modules/slots/slot.routes";
-import { appointmentRouter } from "./modules/appointments/appointment.routes";
-import { aiRouter } from "./modules/ai/ai.routes";
-import { analyticsRouter } from "./modules/analytics/analytics.routes";
-import { adminRouter } from "./modules/admin/admin.routes";
-import { paymentRouter } from "./modules/payments/payment.routes";
-import { reviewRouter } from "./modules/reviews/review.routes";
-import { prescriptionRouter } from "./modules/prescriptions/prescription.routes";
+import type { AuthInstance } from "./config/auth.js";
+import { env } from "./config/env.js";
+import { errorHandler, notFoundHandler } from "./middleware/errorHandler.js";
+import { departmentRouter } from "./modules/departments/department.routes.js";
+import { doctorRouter } from "./modules/doctors/doctor.routes.js";
+import { userRouter } from "./modules/users/user.routes.js";
+import { savedDoctorRouter } from "./modules/users/savedDoctor.routes.js";
+import { contactRouter } from "./modules/contact/contact.routes.js";
+import { slotRouter } from "./modules/slots/slot.routes.js";
+import { appointmentRouter } from "./modules/appointments/appointment.routes.js";
+import { aiRouter } from "./modules/ai/ai.routes.js";
+import { analyticsRouter } from "./modules/analytics/analytics.routes.js";
+import { adminRouter } from "./modules/admin/admin.routes.js";
+import { paymentRouter } from "./modules/payments/payment.routes.js";
+import { reviewRouter } from "./modules/reviews/review.routes.js";
+import { prescriptionRouter } from "./modules/prescriptions/prescription.routes.js";
 
 function passwordComplexityGuard(req: Request, res: Response, next: NextFunction): void {
   if (req.path === "/sign-up/email" && req.method === "POST") {

@@ -1,8 +1,8 @@
 import { Router } from "express";
-import { asyncHandler } from "../../utils/asyncHandler";
-import { env } from "../../config/env";
-import { DepartmentModel } from "../departments/department.model";
-import { DoctorModel } from "../doctors/doctor.model";
+import { asyncHandler } from "../../utils/asyncHandler.js";
+import { env } from "../../config/env.js";
+import { DepartmentModel } from "../departments/department.model.js";
+import { DoctorModel } from "../doctors/doctor.model.js";
 
 export const aiRouter = Router();
 

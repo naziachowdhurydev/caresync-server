@@ -1,7 +1,7 @@
 import { Response } from "express";
-import { asyncHandler } from "../../utils/asyncHandler";
-import { sendResponse } from "../../utils/sendResponse";
-import { AuthenticatedRequest } from "../../types";
+import { asyncHandler } from "../../utils/asyncHandler.js";
+import { sendResponse } from "../../utils/sendResponse.js";
+import { AuthenticatedRequest } from "../../types/index.js";
 import {
   createAppointment,
   getAppointmentById,
@@ -9,7 +9,7 @@ import {
   listDoctorAppointments,
   listMyAppointments,
   updateAppointmentStatus,
-} from "./appointment.service";
+} from "./appointment.service.js";
 
 export const postAppointment = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   const data = await createAppointment(req.user!, req.body);

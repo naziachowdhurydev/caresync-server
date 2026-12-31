@@ -2,6 +2,7 @@
   "name": "caresync-server",
   "version": "1.0.0",
   "private": true,
+  "type": "module",
   "description": "CareSync telehealth platform backend API",
   "main": "dist/server.js",
   "scripts": {

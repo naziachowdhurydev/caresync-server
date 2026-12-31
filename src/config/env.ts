@@ -1,9 +1,10 @@
 import dotenv from "dotenv";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 function resolveEnvPath(): string | null {
-  const serverEnvPath = path.resolve(__dirname, "../../.env");
+  const serverEnvPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../.env");
   return fs.existsSync(serverEnvPath) ? serverEnvPath : null;
 }
 

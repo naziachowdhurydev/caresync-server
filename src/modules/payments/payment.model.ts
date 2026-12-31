@@ -1,4 +1,4 @@
-import { Schema, model, models, Types, Model } from "mongoose";
+import mongoose, { Schema, model, Types, Model } from "mongoose";
 
 export type PaymentStatus = "PENDING" | "PAID" | "FAILED" | "CANCELLED" | "REFUNDED";
 export type PaymentValidationStatus = "PENDING" | "VALID" | "INVALID" | "NOT_REQUIRED";
@@ -71,4 +71,4 @@ paymentSchema.index({ appointmentId: 1, createdAt: -1 });
 paymentSchema.index({ patientId: 1, createdAt: -1 });
 
 export const PaymentModel: Model<PaymentDocument> =
-  (models.Payment as Model<PaymentDocument>) || model<PaymentDocument>("Payment", paymentSchema);
+  (mongoose.models.Payment as Model<PaymentDocument>) || model<PaymentDocument>("Payment", paymentSchema);

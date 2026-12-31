@@ -1,7 +1,7 @@
 import { FilterQuery, SortOrder, Types } from "mongoose";
-import { ApiError } from "../../utils/ApiError";
-import { DoctorDocument, DoctorModel } from "./doctor.model";
-import { DepartmentModel } from "../departments/department.model";
+import { ApiError } from "../../utils/ApiError.js";
+import { DoctorDocument, DoctorModel } from "./doctor.model.js";
+import { DepartmentModel } from "../departments/department.model.js";
 
 export interface DoctorQuery {
   search?: string;

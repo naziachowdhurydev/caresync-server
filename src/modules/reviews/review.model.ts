@@ -1,4 +1,4 @@
-import { Schema, model, models, Types , Model } from "mongoose";
+import mongoose, { Schema, model, Types, Model } from "mongoose";
 
 export interface ReviewDocument {
   doctorId: Types.ObjectId;
@@ -23,4 +23,6 @@ const reviewSchema = new Schema<ReviewDocument>(
   { timestamps: true },
 );
 
-export const ReviewModel: Model<ReviewDocument> = (models.Review as Model<ReviewDocument>) || model<ReviewDocument>("Review", reviewSchema);
+export const ReviewModel: Model<ReviewDocument> =
+  (mongoose.models.Review as Model<ReviewDocument>) ||
+  model<ReviewDocument>("Review", reviewSchema);

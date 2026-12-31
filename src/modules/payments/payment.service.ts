@@ -1,17 +1,17 @@
 import { HydratedDocument, Types } from "mongoose";
 import SSLCommerzPayment from "sslcommerz-lts";
-import { env, isLocalhostUrl, isProduction } from "../../config/env";
-import { AuthUser } from "../../types";
-import { ApiError } from "../../utils/ApiError";
-import { AppointmentModel } from "../appointments/appointment.model";
-import { releaseExpiredHolds } from "../appointments/appointment.service";
-import { SlotModel } from "../slots/slot.model";
-import { PaymentDocument, PaymentModel } from "./payment.model";
+import { env, isLocalhostUrl, isProduction } from "../../config/env.js";
+import { AuthUser } from "../../types/index.js";
+import { ApiError } from "../../utils/ApiError.js";
+import { AppointmentModel } from "../appointments/appointment.model.js";
+import { releaseExpiredHolds } from "../appointments/appointment.service.js";
+import { SlotModel } from "../slots/slot.model.js";
+import { PaymentDocument, PaymentModel } from "./payment.model.js";
 import {
   calculatePaymentAmounts,
   makeTransactionId,
   sanitizeGatewayDetailsForLog,
-} from "./payment.utils";
+} from "./payment.utils.js";
 
 const GATEWAY_RESPONSE_KEYS = [
   "status",

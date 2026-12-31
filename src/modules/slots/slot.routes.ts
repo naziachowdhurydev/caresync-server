@@ -1,6 +1,6 @@
 import { Router } from "express";
-import { authenticate } from "../../middleware/authenticate";
-import { authorize } from "../../middleware/authorize";
+import { authenticate } from "../../middleware/authenticate.js";
+import { authorize } from "../../middleware/authorize.js";
 import {
   getDoctorSlots,
   getMySlots,
@@ -8,7 +8,7 @@ import {
   patchSlot,
   postSlot,
   removeSlot,
-} from "./slot.controller";
+} from "./slot.controller.js";
 
 export const slotRouter = Router();
 

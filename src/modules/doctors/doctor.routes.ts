@@ -1,7 +1,7 @@
 import { Router } from "express";
-import { authenticate } from "../../middleware/authenticate";
-import { authorize } from "../../middleware/authorize";
-import { getDoctor, getDoctors, getMyDoctorProfile, upsertMyDoctorProfileHandler } from "./doctor.controller";
+import { authenticate } from "../../middleware/authenticate.js";
+import { authorize } from "../../middleware/authorize.js";
+import { getDoctor, getDoctors, getMyDoctorProfile, upsertMyDoctorProfileHandler } from "./doctor.controller.js";
 
 export const doctorRouter = Router();
 

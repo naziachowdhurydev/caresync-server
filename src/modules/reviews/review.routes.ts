@@ -1,14 +1,14 @@
 ﻿import { Router } from "express";
 import mongoose from "mongoose";
-import { asyncHandler } from "../../utils/asyncHandler";
-import { authenticate } from "../../middleware/authenticate";
-import { authorize } from "../../middleware/authorize";
-import { sendResponse } from "../../utils/sendResponse";
-import { ApiError } from "../../utils/ApiError";
-import { AuthenticatedRequest } from "../../types";
-import { ReviewModel } from "./review.model";
-import { AppointmentModel } from "../appointments/appointment.model";
-import { DoctorModel } from "../doctors/doctor.model";
+import { asyncHandler } from "../../utils/asyncHandler.js";
+import { authenticate } from "../../middleware/authenticate.js";
+import { authorize } from "../../middleware/authorize.js";
+import { sendResponse } from "../../utils/sendResponse.js";
+import { ApiError } from "../../utils/ApiError.js";
+import { AuthenticatedRequest } from "../../types/index.js";
+import { ReviewModel } from "./review.model.js";
+import { AppointmentModel } from "../appointments/appointment.model.js";
+import { DoctorModel } from "../doctors/doctor.model.js";
 
 export const reviewRouter = Router();
 

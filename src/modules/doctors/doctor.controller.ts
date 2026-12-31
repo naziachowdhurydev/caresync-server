@@ -1,8 +1,8 @@
 import { Request, Response } from "express";
-import { asyncHandler } from "../../utils/asyncHandler";
-import { sendResponse } from "../../utils/sendResponse";
-import { getDoctorById, getDoctorByUserId, listDoctors, upsertMyDoctorProfile } from "./doctor.service";
-import { AuthenticatedRequest } from "../../types";
+import { asyncHandler } from "../../utils/asyncHandler.js";
+import { sendResponse } from "../../utils/sendResponse.js";
+import { getDoctorById, getDoctorByUserId, listDoctors, upsertMyDoctorProfile } from "./doctor.service.js";
+import { AuthenticatedRequest } from "../../types/index.js";
 
 export const getDoctors = asyncHandler(async (req: Request, res: Response) => {
   const result = await listDoctors(req.query as Record<string, string>);

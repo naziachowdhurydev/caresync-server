@@ -1,4 +1,4 @@
-import { Schema, model, models, Types , Model } from "mongoose";
+import mongoose, { Schema, model, Types, Model } from "mongoose";
 
 export interface SavedDoctorDocument {
   patientId: string;
@@ -17,4 +17,4 @@ const savedDoctorSchema = new Schema<SavedDoctorDocument>(
 
 savedDoctorSchema.index({ patientId: 1, doctorId: 1 }, { unique: true });
 
-export const SavedDoctorModel: Model<SavedDoctorDocument> = (models.SavedDoctor as Model<SavedDoctorDocument>) || model<SavedDoctorDocument>("SavedDoctor", savedDoctorSchema);
+export const SavedDoctorModel: Model<SavedDoctorDocument> = (mongoose.models.SavedDoctor as Model<SavedDoctorDocument>) || model<SavedDoctorDocument>("SavedDoctor", savedDoctorSchema);

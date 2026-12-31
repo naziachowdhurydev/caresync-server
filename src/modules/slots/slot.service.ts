@@ -1,16 +1,16 @@
 import { Types } from "mongoose";
-import { ApiError } from "../../utils/ApiError";
+import { ApiError } from "../../utils/ApiError.js";
 import {
   isSlotInPast,
   isValidDateString,
   isValidTimeString,
   todayInDhaka,
   toMinutes,
-} from "../../utils/dateTime";
-import { releaseExpiredHolds } from "../appointments/appointment.service";
-import { ACTIVE_APPOINTMENT_STATUSES, AppointmentModel } from "../appointments/appointment.model";
-import { DoctorModel } from "../doctors/doctor.model";
-import { SlotDocument, SlotModel } from "./slot.model";
+} from "../../utils/dateTime.js";
+import { releaseExpiredHolds } from "../appointments/appointment.service.js";
+import { ACTIVE_APPOINTMENT_STATUSES, AppointmentModel } from "../appointments/appointment.model.js";
+import { DoctorModel } from "../doctors/doctor.model.js";
+import { SlotDocument, SlotModel } from "./slot.model.js";
 
 interface SlotPayload {
   date: string;

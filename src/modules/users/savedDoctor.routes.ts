@@ -1,12 +1,12 @@
 import { Router } from "express";
-import { asyncHandler } from "../../utils/asyncHandler";
-import { authenticate } from "../../middleware/authenticate";
-import { authorize } from "../../middleware/authorize";
-import { sendResponse } from "../../utils/sendResponse";
-import { AuthenticatedRequest } from "../../types";
-import { SavedDoctorModel } from "./savedDoctor.model";
-import { DoctorModel } from "../doctors/doctor.model";
-import { ApiError } from "../../utils/ApiError";
+import { asyncHandler } from "../../utils/asyncHandler.js";
+import { authenticate } from "../../middleware/authenticate.js";
+import { authorize } from "../../middleware/authorize.js";
+import { sendResponse } from "../../utils/sendResponse.js";
+import { AuthenticatedRequest } from "../../types/index.js";
+import { SavedDoctorModel } from "./savedDoctor.model.js";
+import { DoctorModel } from "../doctors/doctor.model.js";
+import { ApiError } from "../../utils/ApiError.js";
 
 export const savedDoctorRouter = Router();
 savedDoctorRouter.use(authenticate, authorize("USER"));

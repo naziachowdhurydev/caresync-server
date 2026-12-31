@@ -1,7 +1,7 @@
 import { Router } from "express";
-import { asyncHandler } from "../../utils/asyncHandler";
-import { sendResponse } from "../../utils/sendResponse";
-import { ContactMessageModel } from "./contact.model";
+import { asyncHandler } from "../../utils/asyncHandler.js";
+import { sendResponse } from "../../utils/sendResponse.js";
+import { ContactMessageModel } from "./contact.model.js";
 
 export const contactRouter = Router();
 

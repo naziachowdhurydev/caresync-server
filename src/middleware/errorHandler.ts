@@ -1,5 +1,5 @@
 import { NextFunction, Request, Response } from "express";
-import { isProduction } from "../config/env";
+import { isProduction } from "../config/env.js";
 
 export interface AppError extends Error {
   statusCode?: number;

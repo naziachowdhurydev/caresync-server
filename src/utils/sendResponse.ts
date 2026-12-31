@@ -1,5 +1,5 @@
 import { Response } from "express";
-import { ApiMeta } from "../types";
+import { ApiMeta } from "../types/index.js";
 
 interface SendResponseOptions<T> {
   res: Response;

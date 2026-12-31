@@ -1,4 +1,4 @@
-import { Schema, model, models, Types, Model } from "mongoose";
+import mongoose, { Schema, model, Types, Model } from "mongoose";
 
 export type AppointmentStatus =
   | "PENDING_PAYMENT"
@@ -128,5 +128,5 @@ appointmentSchema.index({ doctorUserId: 1, appointmentDate: 1, startTime: 1 });
 appointmentSchema.index({ status: 1, paymentExpiresAt: 1 });
 
 export const AppointmentModel: Model<AppointmentDocument> =
-  (models.Appointment as Model<AppointmentDocument>) ||
+  (mongoose.models.Appointment as Model<AppointmentDocument>) ||
   model<AppointmentDocument>("Appointment", appointmentSchema);

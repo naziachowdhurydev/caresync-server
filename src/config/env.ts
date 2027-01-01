@@ -23,6 +23,8 @@ function isPlaceholder(value: string): boolean {
     normalized.length === 0 ||
     normalized === "your-sandbox-store-id" ||
     normalized === "your-sandbox-store-password" ||
+    normalized === "your_google_client_id" ||
+    normalized === "your_google_client_secret" ||
     normalized === "placeholder" ||
     normalized === "changeme"
   );
@@ -131,8 +133,8 @@ export const env = {
   mongoDbName: clean(process.env.MONGODB_DB_NAME) || "caresync",
   betterAuthSecret: required("BETTER_AUTH_SECRET"),
   betterAuthUrl,
-  googleClientId: clean(process.env.GOOGLE_CLIENT_ID),
-  googleClientSecret: clean(process.env.GOOGLE_CLIENT_SECRET),
+  googleClientId: credential("GOOGLE_CLIENT_ID"),
+  googleClientSecret: credential("GOOGLE_CLIENT_SECRET"),
   geminiApiKey: clean(process.env.GEMINI_API_KEY),
   sslcommerzStoreId,
   sslcommerzStorePassword,

@@ -8,6 +8,18 @@ function sanitizeRole(value: unknown): "USER" | "OPERATOR" {
   return value === "OPERATOR" ? "OPERATOR" : "USER";
 }
 
+const socialProviders = {
+  ...(env.googleClientId && env.googleClientSecret
+    ? {
+        google: {
+          clientId: env.googleClientId,
+          clientSecret: env.googleClientSecret,
+        },
+      }
+    : {}),
+  // Add another provider here using its server-side client ID and secret.
+};
+
 export function getAuth() {
   const db = mongoose.connection.db;
   if (!db) {
@@ -28,15 +40,15 @@ export function getAuth() {
       minPasswordLength: 6,
       maxPasswordLength: 128,
     },
-    socialProviders:
-      env.googleClientId && env.googleClientSecret
-        ? {
-            google: {
-              clientId: env.googleClientId,
-              clientSecret: env.googleClientSecret,
-            },
-          }
-        : {},
+    socialProviders,
+    account: {
+      accountLinking: {
+        enabled: true,
+        // Require OAuth providers to prove email ownership before matching accounts.
+        trustedProviders: [],
+        requireLocalEmailVerified: false,
+      },
+    },
     user: {
       additionalFields: {
         role: {

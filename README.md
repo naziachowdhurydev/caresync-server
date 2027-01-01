@@ -111,8 +111,18 @@ The Vercel Express adapter uses `src/index.ts`, which exports the Express applic
 
 - Set `BETTER_AUTH_URL` and `SERVER_URL` to the actual backend Vercel origin and `FRONTEND_URL`/`CORS_ORIGIN` to the exact frontend origin(s), with no path or wildcard.
 - `SameSite=None; Secure` cookies support cross-origin requests over HTTPS. Browsers may restrict third-party cookies across unrelated deployment domains; custom frontend/API domains under the same registrable domain are preferable for session persistence.
-- If Google sign-in is enabled, register `https://<actual-caresync-server-domain>/api/auth/callback/google` in Google Cloud OAuth settings and add the production frontend origin as an authorized JavaScript origin where required. Keep the client ID/secret only in the backend Vercel project.
-- Login/register OAuth returns to the current frontend origin. Better Auth validates it against configured trusted origins.
+- The Express app mounts Better Auth at `/api/auth`; `BETTER_AUTH_URL` is the backend origin without a path. Therefore, the Google redirect URI is:
+
+  ```text
+  Local:      http://localhost:5000/api/auth/callback/google
+  Production: https://caresync-server-six.vercel.app/api/auth/callback/google
+  ```
+
+- The production backend origin above responds at `/api/health`. The frontend origin currently documented by the client project is `https://caresync-client-fnxxd848d-naziachowdhurydev.vercel.app`; confirm its current production domain in Vercel before using it because that URL returned 404 during verification.
+- In Google Cloud Console, create an OAuth consent screen and a Web application OAuth client. Add `http://localhost:3000` and the confirmed production frontend origin as authorized JavaScript origins. Add the exact local and production redirect URIs above as authorized redirect URIs.
+- Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the backend environment only. In Vercel, configure them with `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `FRONTEND_URL`, and `CORS_ORIGIN` under the CareSync-Server project, then redeploy the backend. The client uses its existing `NEXT_PUBLIC_API_URL` and must not contain OAuth secrets.
+- Account linking only accepts a matching Google identity when Google reports the email as verified. New social accounts receive `USER`; the server-side user creation hook does not accept `ADMIN`, and a Google sign-in does not submit a role.
+- Login/register OAuth returns to `/dashboard` on the current frontend origin; that route sends the user to the dashboard matching the role in the Better Auth session. OAuth errors return to `/login`. Better Auth validates both URLs against configured trusted origins.
 
 ## SSLCommerz sandbox
 

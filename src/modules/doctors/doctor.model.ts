@@ -5,6 +5,7 @@ export interface DoctorDocument {
   name: string;
   email: string;
   image?: string;
+  gender?: "MALE" | "FEMALE" | "OTHER";
   departmentId: Types.ObjectId;
   departmentName: string;
   specialties: string[];
@@ -30,6 +31,7 @@ const doctorSchema = new Schema<DoctorDocument>(
     name: { type: String, required: true, trim: true },
     email: { type: String, required: true, lowercase: true, trim: true },
     image: { type: String },
+    gender: { type: String, enum: ["MALE", "FEMALE", "OTHER"] },
     departmentId: { type: Schema.Types.ObjectId, ref: "Department", required: true, index: true },
     departmentName: { type: String, required: true },
     specialties: { type: [String], default: [] },

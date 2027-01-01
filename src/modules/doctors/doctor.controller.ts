@@ -1,15 +1,70 @@
 import { Request, Response } from "express";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { sendResponse } from "../../utils/sendResponse.js";
-import { getDoctorById, getDoctorByUserId, listDoctors, upsertMyDoctorProfile } from "./doctor.service.js";
+import { ApiError } from "../../utils/ApiError.js";
+import {
+  DoctorQuery,
+  getDoctorById,
+  getDoctorByUserId,
+  listDoctors,
+  listDoctorsByDepartment,
+  listFeaturedDoctors,
+  upsertMyDoctorProfile,
+} from "./doctor.service.js";
 import { AuthenticatedRequest } from "../../types/index.js";
 
+function readDoctorQuery(req: Request): DoctorQuery {
+  const query: DoctorQuery = {};
+  const fields: Array<keyof DoctorQuery> = [
+    "search",
+    "department",
+    "location",
+    "gender",
+    "minFee",
+    "maxFee",
+    "minRating",
+    "sortBy",
+    "sortOrder",
+    "page",
+    "limit",
+  ];
+  for (const field of fields) {
+    const value = req.query[field];
+    if (value === undefined) continue;
+    if (typeof value !== "string") throw new ApiError(400, `${field} must be a single value.`);
+    query[field] = value;
+  }
+  return query;
+}
+
 export const getDoctors = asyncHandler(async (req: Request, res: Response) => {
-  const result = await listDoctors(req.query as Record<string, string>);
+  const result = await listDoctors(readDoctorQuery(req));
   sendResponse({
     res,
     statusCode: 200,
     message: "Doctors retrieved successfully",
+    data: result.data,
+    meta: result.meta,
+  });
+});
+
+export const getFeaturedDoctors = asyncHandler(async (req: Request, res: Response) => {
+  const result = await listFeaturedDoctors(readDoctorQuery(req));
+  sendResponse({
+    res,
+    statusCode: 200,
+    message: "Featured doctors retrieved successfully",
+    data: result.data,
+    meta: result.meta,
+  });
+});
+
+export const getDoctorsByDepartment = asyncHandler(async (req: Request, res: Response) => {
+  const result = await listDoctorsByDepartment(req.params.slug, readDoctorQuery(req));
+  sendResponse({
+    res,
+    statusCode: 200,
+    message: "Department doctors retrieved successfully",
     data: result.data,
     meta: result.meta,
   });

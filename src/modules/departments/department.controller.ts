@@ -6,6 +6,7 @@ import { AdminAuditModel } from "../admin/admin-audit.model.js";
 import {
   createDepartment,
   deleteDepartment,
+  getDepartmentBySlug,
   listAllDepartments,
   listDepartments,
   updateDepartment,
@@ -14,6 +15,11 @@ import {
 export const getDepartments = asyncHandler(async (_req: Request, res: Response) => {
   const data = await listDepartments();
   sendResponse({ res, statusCode: 200, message: "Departments retrieved successfully", data });
+});
+
+export const getDepartment = asyncHandler(async (req: Request, res: Response) => {
+  const data = await getDepartmentBySlug(req.params.slug);
+  sendResponse({ res, statusCode: 200, message: "Department retrieved successfully", data });
 });
 
 export const getAllDepartments = asyncHandler(async (_req: Request, res: Response) => {

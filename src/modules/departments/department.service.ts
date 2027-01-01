@@ -71,13 +71,35 @@ function readDepartmentPayload(value: unknown, partial: boolean): Partial<Depart
 }
 
 export async function listDepartments() {
-  return DepartmentModel.find({ isActive: true }).sort({ name: 1 }).lean();
+  const [departments, counts] = await Promise.all([
+    DepartmentModel.find({ isActive: true }).sort({ name: 1 }).lean(),
+    DoctorModel.aggregate<{ _id: Types.ObjectId; count: number }>([
+      { $match: { verificationStatus: "APPROVED" } },
+      { $group: { _id: "$departmentId", count: { $sum: 1 } } },
+    ]),
+  ]);
+  const countByDepartmentId = new Map(counts.map((item) => [String(item._id), item.count]));
+  return departments.map((department) => ({
+    ...department,
+    doctorCount: countByDepartmentId.get(String(department._id)) ?? 0,
+  }));
+}
+
+export async function getDepartmentBySlug(slug: string) {
+  const department = await DepartmentModel.findOne({ slug: slug.toLowerCase(), isActive: true }).lean();
+  if (!department) throw new ApiError(404, "Department not found.");
+  const doctorCount = await DoctorModel.countDocuments({
+    departmentId: department._id,
+    verificationStatus: "APPROVED",
+  });
+  return { ...department, doctorCount };
 }
 
 export async function listAllDepartments() {
   const [departments, counts] = await Promise.all([
     DepartmentModel.find().sort({ name: 1 }).lean(),
     DoctorModel.aggregate<{ _id: Types.ObjectId; count: number }>([
+      { $match: { verificationStatus: "APPROVED" } },
       { $group: { _id: "$departmentId", count: { $sum: 1 } } },
     ]),
   ]);

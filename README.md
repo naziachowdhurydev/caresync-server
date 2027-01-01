@@ -13,7 +13,7 @@ CareSync Server is the Express/MongoDB API for the CareSync telehealth platform.
 - SSLCommerz sandbox/live initialization and server-side payment validation
 - Gemini AI assistant endpoint
 - PDF prescriptions and payment receipts
-- Seed script for demo departments, doctors, slots, appointments, payments, and reviews
+- Safe seed script for demo departments, doctors, and appointment slots
 
 ## Local setup
 
@@ -27,6 +27,18 @@ npm run dev
 The API runs at `http://localhost:5000`. MongoDB must be reachable through `MONGODB_URI`.
 
 The server resolves `.env` from the `caresync-server` package root, so it loads the same file when started from any working directory. Hosting provider environment variables take precedence over `.env`.
+
+### Safe demo catalog seeding
+
+From the CareSync-Server root, run:
+
+```bash
+npm run seed
+```
+
+The script inserts any missing departments and 40 demo doctor profiles, plus upcoming slots for those demo profiles. It uses stable slugs, emails, license numbers, and insert-only updates, so rerunning it does not duplicate data or replace existing profiles. It also converts legacy string department references to their matching MongoDB ObjectIds without changing other doctor fields. For known legacy demo profiles only, it fills/corrects the explicit gender and matching portrait fields. It does not create demo login accounts or modify existing user credentials.
+
+To create the initial administrator during the same command, set `SEED_ADMIN_EMAIL` and `SEED_ADMIN_PASSWORD` in the server environment; `SEED_ADMIN_NAME` is optional. Better Auth creates and hashes the new account's credential. If an account with that email already exists, the script leaves it unchanged and does not promote it. Keep these values server-side and never commit them.
 
 ## Environment variables
 

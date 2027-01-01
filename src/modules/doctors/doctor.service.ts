@@ -2,11 +2,16 @@ import { FilterQuery, SortOrder, Types } from "mongoose";
 import { ApiError } from "../../utils/ApiError.js";
 import { DoctorDocument, DoctorModel } from "./doctor.model.js";
 import { DepartmentModel } from "../departments/department.model.js";
+import { SlotModel } from "../slots/slot.model.js";
+import { isSlotInPast, todayInDhaka } from "../../utils/dateTime.js";
+
+export type DoctorGender = "MALE" | "FEMALE" | "OTHER";
 
 export interface DoctorQuery {
   search?: string;
   department?: string;
   location?: string;
+  gender?: string;
   minFee?: string;
   maxFee?: string;
   minRating?: string;
@@ -16,17 +21,75 @@ export interface DoctorQuery {
   limit?: string;
 }
 
-export async function listDoctors(query: DoctorQuery) {
-  const page = Math.max(1, Number(query.page ?? 1) || 1);
-  const limit = Math.min(50, Math.max(1, Number(query.limit ?? 10) || 10));
+function parseInteger(value: string | undefined, fallback: number, field: string, maximum?: number) {
+  if (value === undefined) return fallback;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed < 1 || (maximum !== undefined && parsed > maximum)) {
+    throw new ApiError(400, `${field} must be a valid positive integer.`);
+  }
+  return parsed;
+}
+
+function parseNonNegativeNumber(value: string | undefined, field: string) {
+  if (value === undefined) return undefined;
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    throw new ApiError(400, `${field} must be a valid non-negative number.`);
+  }
+  return parsed;
+}
+
+function escapeRegex(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function isDoctorGender(value: string): value is DoctorGender {
+  return value === "MALE" || value === "FEMALE" || value === "OTHER";
+}
+
+async function addAvailability<T extends { _id: Types.ObjectId }>(doctors: T[]) {
+  if (!doctors.length) return doctors.map((doctor) => ({ ...doctor, isAvailable: false }));
+  const now = new Date();
+  const today = todayInDhaka(now);
+  const doctorIds = doctors.map((doctor) => doctor._id);
+  const [laterDoctorIds, todaySlots] = await Promise.all([
+    SlotModel.distinct("doctorId", {
+      doctorId: { $in: doctorIds },
+      date: { $gt: today },
+      isActive: true,
+      isBooked: false,
+    }),
+    SlotModel.find({
+      doctorId: { $in: doctorIds },
+      date: today,
+      isActive: true,
+      isBooked: false,
+    }).select("doctorId date startTime").lean(),
+  ]);
+  const availableIds = new Set([
+    ...laterDoctorIds.map(String),
+    ...todaySlots
+      .filter((slot) => !isSlotInPast(slot.date, slot.startTime, now))
+      .map((slot) => String(slot.doctorId)),
+  ]);
+  return doctors.map((doctor) => ({
+    ...doctor,
+    isAvailable: availableIds.has(String(doctor._id)),
+  }));
+}
+
+export async function listDoctors(query: DoctorQuery, featuredOnly = false) {
+  const page = parseInteger(query.page, 1, "page");
+  const limit = parseInteger(query.limit, 10, "limit", 50);
   const skip = (page - 1) * limit;
 
   const filter: FilterQuery<DoctorDocument> = {
     verificationStatus: "APPROVED",
   };
+  if (featuredOnly) filter.isFeatured = true;
 
   if (query.search) {
-    const regex = new RegExp(query.search.trim(), "i");
+    const regex = new RegExp(escapeRegex(query.search.trim().slice(0, 120)), "i");
     filter.$or = [
       { name: regex },
       { departmentName: regex },
@@ -40,29 +103,48 @@ export async function listDoctors(query: DoctorQuery) {
     const isObjectId = /^[a-f0-9]{24}$/i.test(dept);
     const byDept = isObjectId
       ? await DepartmentModel.findById(dept).lean()
-      : await DepartmentModel.findOne({ slug: dept.toLowerCase() }).lean();
-    if (byDept) {
+      : await DepartmentModel.findOne({ slug: dept.toLowerCase(), isActive: true }).lean();
+    if (byDept?.isActive) {
       filter.departmentId = byDept._id;
     } else {
-      filter.departmentName = new RegExp(dept, "i");
+      return {
+        data: [],
+        meta: { page, limit, total: 0, totalPages: 0 },
+      };
     }
+  } else {
+    const activeDepartmentIds = await DepartmentModel.distinct("_id", { isActive: true });
+    filter.departmentId = { $in: activeDepartmentIds };
   }
 
   if (query.location) {
-    filter.location = new RegExp(query.location.trim(), "i");
+    filter.location = new RegExp(escapeRegex(query.location.trim().slice(0, 120)), "i");
   }
 
-  const minFee = query.minFee !== undefined ? Number(query.minFee) : undefined;
-  const maxFee = query.maxFee !== undefined ? Number(query.maxFee) : undefined;
+  if (query.gender) {
+    if (!isDoctorGender(query.gender)) {
+      throw new ApiError(400, "Invalid gender filter.");
+    }
+    filter.gender = query.gender;
+  }
+
+  const minFee = parseNonNegativeNumber(query.minFee, "minFee");
+  const maxFee = parseNonNegativeNumber(query.maxFee, "maxFee");
+  if (minFee !== undefined && maxFee !== undefined && minFee > maxFee) {
+    throw new ApiError(400, "minFee cannot be greater than maxFee.");
+  }
   if (minFee !== undefined || maxFee !== undefined) {
     filter.consultationFee = {
-      ...(minFee !== undefined && !Number.isNaN(minFee) ? { $gte: minFee } : {}),
-      ...(maxFee !== undefined && !Number.isNaN(maxFee) ? { $lte: maxFee } : {}),
+      ...(minFee !== undefined ? { $gte: minFee } : {}),
+      ...(maxFee !== undefined ? { $lte: maxFee } : {}),
     };
   }
 
-  const minRating = query.minRating !== undefined ? Number(query.minRating) : undefined;
-  if (minRating !== undefined && !Number.isNaN(minRating)) {
+  const minRating = parseNonNegativeNumber(query.minRating, "minRating");
+  if (minRating !== undefined && minRating > 5) {
+    throw new ApiError(400, "minRating cannot be greater than 5.");
+  }
+  if (minRating !== undefined) {
     filter.ratingAverage = { $gte: minRating };
   }
 
@@ -73,7 +155,14 @@ export async function listDoctors(query: DoctorQuery) {
     createdAt: "createdAt",
     name: "name",
   };
-  const sortField = sortFieldMap[query.sortBy ?? ""] ?? "ratingAverage";
+  const requestedSort = query.sortBy ?? "rating";
+  if (!Object.prototype.hasOwnProperty.call(sortFieldMap, requestedSort)) {
+    throw new ApiError(400, "Invalid sort field.");
+  }
+  if (query.sortOrder !== undefined && query.sortOrder !== "asc" && query.sortOrder !== "desc") {
+    throw new ApiError(400, "sortOrder must be asc or desc.");
+  }
+  const sortField = sortFieldMap[requestedSort];
   const sortOrder: SortOrder = query.sortOrder === "asc" ? 1 : -1;
   const sort: Record<string, SortOrder> = { [sortField]: sortOrder, _id: -1 };
 
@@ -83,7 +172,7 @@ export async function listDoctors(query: DoctorQuery) {
   ]);
 
   return {
-    data,
+    data: await addAvailability(data),
     meta: {
       page,
       limit,
@@ -93,13 +182,27 @@ export async function listDoctors(query: DoctorQuery) {
   };
 }
 
+export async function listFeaturedDoctors(query: DoctorQuery) {
+  return listDoctors(query, true);
+}
+
+export async function listDoctorsByDepartment(slug: string, query: DoctorQuery) {
+  const department = await DepartmentModel.findOne({ slug: slug.toLowerCase(), isActive: true }).lean();
+  if (!department) throw new ApiError(404, "Department not found.");
+  return listDoctors({ ...query, department: department.slug });
+}
+
 export async function getDoctorById(id: string) {
   if (!Types.ObjectId.isValid(id)) {
     throw new ApiError(404, "Doctor not found.");
   }
-  const doctor = await DoctorModel.findById(id).populate("departmentId").lean();
+  const doctor = await DoctorModel.findOne({
+    _id: id,
+    verificationStatus: "APPROVED",
+  }).populate("departmentId").lean();
   if (!doctor) throw new ApiError(404, "Doctor not found.");
-  return doctor;
+  const [withAvailability] = await addAvailability([doctor]);
+  return withAvailability;
 }
 
 export async function getDoctorByUserId(userId: string) {
@@ -110,6 +213,7 @@ export async function getDoctorByUserId(userId: string) {
 
 export interface UpsertDoctorProfilePayload {
   name?: string;
+  gender?: DoctorGender;
   departmentId: string;
   specialties?: string[];
   qualifications?: string[];
@@ -135,6 +239,7 @@ function parseDoctorProfilePayload(input: unknown): UpsertDoctorProfilePayload {
   const body = input as Record<string, unknown>;
   const allowedFields = new Set([
     "name",
+    "gender",
     "departmentId",
     "specialties",
     "qualifications",
@@ -183,6 +288,10 @@ function parseDoctorProfilePayload(input: unknown): UpsertDoctorProfilePayload {
 
   const departmentId = requiredText("departmentId", 24);
   if (!Types.ObjectId.isValid(departmentId)) throw new ApiError(400, "Invalid department.");
+  const gender = body.gender;
+  if (gender !== undefined && gender !== "MALE" && gender !== "FEMALE" && gender !== "OTHER") {
+    throw new ApiError(400, "Gender must be MALE, FEMALE, or OTHER.");
+  }
   const experienceYears = body.experienceYears;
   const consultationFee = body.consultationFee;
   if (
@@ -215,6 +324,7 @@ function parseDoctorProfilePayload(input: unknown): UpsertDoctorProfilePayload {
 
   return {
     name: optionalText("name", 100),
+    gender,
     departmentId,
     specialties: stringList("specialties", 20),
     qualifications: stringList("qualifications", 20),
@@ -237,6 +347,7 @@ export async function upsertMyDoctorProfile(user: { id: string; email: string; n
   const update = {
     userId: user.id,
     name: payload.name?.trim() || user.name,
+    ...(payload.gender ? { gender: payload.gender } : {}),
     email: user.email,
     image: payload.image?.trim() || user.image || undefined,
     departmentId: department._id,

@@ -301,6 +301,7 @@ adminRouter.get(
 interface AdminDoctorPayload {
   name?: string;
   email?: string;
+  gender?: "MALE" | "FEMALE" | "OTHER";
   departmentId?: string;
   specialties?: string[];
   qualifications?: string[];
@@ -321,7 +322,7 @@ function parseDoctorPayload(value: unknown): AdminDoctorPayload {
   }
   const body = value as Record<string, unknown>;
   const allowedFields = [
-    "name", "email", "departmentId", "specialties", "qualifications", "experienceYears",
+    "name", "email", "gender", "departmentId", "specialties", "qualifications", "experienceYears",
     "medicalLicenseNumber", "consultationFee", "clinicAffiliation", "location",
     "consultationModes", "bio", "image", "isFeatured",
   ];
@@ -349,6 +350,9 @@ function parseDoctorPayload(value: unknown): AdminDoctorPayload {
   }
   if (typeof body.email === "string" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email.trim())) {
     throw new ApiError(400, "Enter a valid doctor email.");
+  }
+  if (body.gender !== undefined && body.gender !== "MALE" && body.gender !== "FEMALE" && body.gender !== "OTHER") {
+    throw new ApiError(400, "Gender must be MALE, FEMALE, or OTHER.");
   }
   for (const field of ["specialties", "qualifications"] as const) {
     const fieldValue = body[field];
@@ -392,18 +396,21 @@ adminRouter.post(
   "/doctors",
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const body = parseDoctorPayload(req.body);
-    if (!body.name?.trim() || !body.email?.trim() || !body.departmentId) {
-      throw new ApiError(400, "Name, email and department are required.");
+    if (!body.name?.trim() || !body.email?.trim() || !body.departmentId || !body.gender) {
+      throw new ApiError(400, "Name, email, gender and department are required.");
     }
     if (!Types.ObjectId.isValid(body.departmentId)) {
       throw new ApiError(400, "Invalid department.");
     }
     const department = await DepartmentModel.findById(body.departmentId).lean();
     if (!department) throw new ApiError(404, "Department not found.");
+    const duplicate = await DoctorModel.exists({ email: body.email.trim().toLowerCase() });
+    if (duplicate) throw new ApiError(409, "A doctor profile with this email already exists.");
     const doctor = await DoctorModel.create({
       userId: `admin-${new Types.ObjectId().toString()}`,
       name: body.name.trim(),
       email: body.email.trim().toLowerCase(),
+      gender: body.gender,
       departmentId: department._id,
       departmentName: department.name,
       specialties: body.specialties ?? [],
@@ -441,6 +448,7 @@ adminRouter.patch(
     const update: Record<string, unknown> = {};
     if (body.name !== undefined) update.name = body.name.trim();
     if (body.email !== undefined) update.email = body.email.trim().toLowerCase();
+    if (body.gender !== undefined) update.gender = body.gender;
     if (body.specialties !== undefined) update.specialties = body.specialties;
     if (body.qualifications !== undefined) update.qualifications = body.qualifications;
     if (body.experienceYears !== undefined) update.experienceYears = Number(body.experienceYears);

@@ -3,6 +3,7 @@ import PDFDocument from "pdfkit";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { authenticate } from "../../middleware/authenticate.js";
 import { authorize } from "../../middleware/authorize.js";
+import { requireVerifiedOperator } from "../../middleware/requireVerifiedOperator.js";
 import { sendResponse } from "../../utils/sendResponse.js";
 import { ApiError } from "../../utils/ApiError.js";
 import { AuthenticatedRequest } from "../../types/index.js";
@@ -16,6 +17,7 @@ prescriptionRouter.post(
   "/",
   authenticate,
   authorize("OPERATOR"),
+  requireVerifiedOperator,
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const body = req.body as {
       appointmentId?: string;
@@ -72,6 +74,7 @@ prescriptionRouter.get(
 prescriptionRouter.get(
   "/appointment/:appointmentId",
   authenticate,
+  requireVerifiedOperator,
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const data = await PrescriptionModel.findOne({ appointmentId: req.params.appointmentId }).lean();
     if (!data) throw new ApiError(404, "Prescription not found.");
@@ -86,6 +89,7 @@ prescriptionRouter.get(
 prescriptionRouter.get(
   "/:id/pdf",
   authenticate,
+  requireVerifiedOperator,
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const data = await PrescriptionModel.findById(req.params.id).lean();
     if (!data) throw new ApiError(404, "Prescription not found.");

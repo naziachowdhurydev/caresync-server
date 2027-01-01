@@ -59,6 +59,15 @@ Use a strong, unique `BETTER_AUTH_SECRET`. `MONGODB_URI` and `BETTER_AUTH_SECRET
 
 `FRONTEND_URL` is the primary frontend origin. `CORS_ORIGIN` accepts exact comma-separated HTTP(S) origins; paths, wildcard, and localhost production origins are rejected. `CLIENT_URL` remains supported as a legacy alias. Production cookies use `Secure` and `SameSite=None` for cross-origin API calls. The client sends credentials; do not use wildcard CORS origins.
 
+### Better Auth JWT and API authorization
+
+- Better Auth remains the sole authentication source. It serves the session cookie and a short-lived 15-minute JWT at `GET /api/auth/token`; the public signing keys are at `GET /api/auth/jwks`.
+- The JWT includes only the user subject and Better Auth session ID. Protected Express routes verify signature, expiration, issuer, and audience through the Better Auth JWT plugin, then require the associated MongoDB session to remain active and load the current user role/status from MongoDB.
+- Existing Better Auth cookie sessions remain accepted for compatibility. Client API requests send `Authorization: Bearer <token>` only to the configured backend and only for protected routes; tokens stay in memory and are cleared on logout/401.
+- Dashboard, profile, and payment pages gate content until the session is checked. Backend authentication and role/ownership checks remain authoritative. Operator-only scheduling, appointment, analytics, and prescription actions require an approved doctor profile; application/profile editing remains available while pending.
+- Protected API groups include appointments, patient profile/saved doctors, payment initiation/history/status, prescriptions, admin operations, operator slots/analytics, and review creation. Public doctor/department discovery and SSLCommerz callbacks remain public; payment callbacks still verify payment server-side, and private status data is restricted to its owner.
+- No JWT-specific environment variable or database migration is needed. The plugin stores signing keys in MongoDB's Better Auth `jwks` collection and rotates them on the configured schedule. Because Better Auth encrypts private signing keys with `BETTER_AUTH_SECRET`, rotating that secret also requires rotating the stored JWKS keys; otherwise existing private keys cannot be decrypted.
+
 ### SSLCommerz
 
 1. Create a sandbox merchant account at https://developer.sslcommerz.com/ and add the sandbox Store ID and Store Password as `SSLCOMMERZ_STORE_ID` and `SSLCOMMERZ_STORE_PASSWORD` in the Vercel backend project's environment settings. Keep `SSLCOMMERZ_IS_LIVE=false` until live credentials are configured.
@@ -89,10 +98,10 @@ The Vercel Express adapter uses `src/index.ts`, which exports the Express applic
    MONGODB_URI=<MongoDB Atlas connection string>
    MONGODB_DB_NAME=caresync
    BETTER_AUTH_SECRET=<long random secret>
-   BETTER_AUTH_URL=https://<actual-caresync-server-domain>
-   SERVER_URL=https://<actual-caresync-server-domain>
-   FRONTEND_URL=https://<actual-caresync-client-domain>
-   CORS_ORIGIN=https://<actual-caresync-client-domain>
+   BETTER_AUTH_URL=https://caresync-server-six.vercel.app
+   SERVER_URL=https://caresync-server-six.vercel.app
+   FRONTEND_URL=https://caresync-client-sigma.vercel.app
+   CORS_ORIGIN=https://caresync-client-sigma.vercel.app
    SSLCOMMERZ_IS_LIVE=false
    ```
 
@@ -118,11 +127,11 @@ The Vercel Express adapter uses `src/index.ts`, which exports the Express applic
   Production: https://caresync-server-six.vercel.app/api/auth/callback/google
   ```
 
-- The production backend origin above responds at `/api/health`. The frontend origin currently documented by the client project is `https://caresync-client-fnxxd848d-naziachowdhurydev.vercel.app`; confirm its current production domain in Vercel before using it because that URL returned 404 during verification.
+- The production backend origin above responds at `/api/health`. The active frontend project alias verified in Vercel is `https://caresync-client-sigma.vercel.app`.
 - In Google Cloud Console, create an OAuth consent screen and a Web application OAuth client. Add `http://localhost:3000` and the confirmed production frontend origin as authorized JavaScript origins. Add the exact local and production redirect URIs above as authorized redirect URIs.
 - Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the backend environment only. In Vercel, configure them with `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `FRONTEND_URL`, and `CORS_ORIGIN` under the CareSync-Server project, then redeploy the backend. The client uses its existing `NEXT_PUBLIC_API_URL` and must not contain OAuth secrets.
 - Account linking only accepts a matching Google identity when Google reports the email as verified. New social accounts receive `USER`; the server-side user creation hook does not accept `ADMIN`, and a Google sign-in does not submit a role.
-- Login/register OAuth returns to `/dashboard` on the current frontend origin; that route sends the user to the dashboard matching the role in the Better Auth session. OAuth errors return to `/login`. Better Auth validates both URLs against configured trusted origins.
+- Login/register OAuth returns to a validated internal `callbackURL` when one was requested, or `/dashboard` otherwise; the dashboard route selects the destination from the authenticated role. OAuth errors return to `/login` while retaining only a safe internal callback. Better Auth validates frontend origins against the configured trusted origins.
 
 ## SSLCommerz sandbox
 

@@ -2,6 +2,7 @@ import { Router } from "express";
 import mongoose from "mongoose";
 import { authenticate } from "../../middleware/authenticate.js";
 import { authorize } from "../../middleware/authorize.js";
+import { requireVerifiedOperator } from "../../middleware/requireVerifiedOperator.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { sendResponse } from "../../utils/sendResponse.js";
 import { AuthenticatedRequest } from "../../types/index.js";
@@ -15,6 +16,7 @@ analyticsRouter.get(
   "/operator",
   authenticate,
   authorize("OPERATOR"),
+  requireVerifiedOperator,
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const doctor = await DoctorModel.findOne({ userId: req.user!.id }).lean();
     if (!doctor) throw new ApiError(404, "Doctor profile not found.");

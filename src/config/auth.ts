@@ -1,5 +1,6 @@
 import { betterAuth } from "better-auth";
 import { mongodbAdapter } from "better-auth/adapters/mongodb";
+import { jwt } from "better-auth/plugins";
 import type { Db } from "mongodb";
 import mongoose from "mongoose";
 import { env } from "./env.js";
@@ -40,6 +41,22 @@ export function getAuth() {
       minPasswordLength: 6,
       maxPasswordLength: 128,
     },
+    plugins: [
+      jwt({
+        jwks: {
+          rotationInterval: 60 * 60 * 24 * 30,
+          gracePeriod: 60 * 60 * 24 * 30,
+        },
+        jwt: {
+          issuer: env.betterAuthUrl,
+          audience: env.betterAuthUrl,
+          expirationTime: "15m",
+          definePayload: ({ session }) => ({
+            sessionId: session.id,
+          }),
+        },
+      }),
+    ],
     socialProviders,
     account: {
       accountLinking: {

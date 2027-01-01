@@ -1,10 +1,17 @@
 import { NextFunction, Response } from "express";
 import { fromNodeHeaders } from "better-auth/node";
+import { ObjectId } from "mongodb";
 import mongoose from "mongoose";
 import { getAuth } from "../config/auth.js";
 import { ApiError } from "../utils/ApiError.js";
 import { AuthenticatedRequest, AuthUser, UserRole } from "../types/index.js";
 import { UserModel } from "../modules/users/user.model.js";
+
+type MongoIdentifier = string | ObjectId;
+
+function mongoIdentifierCandidates(value: string): MongoIdentifier[] {
+  return ObjectId.isValid(value) ? [new ObjectId(value), value] : [value];
+}
 
 function isUserRole(role: string): role is UserRole {
   return role === "USER" || role === "OPERATOR" || role === "ADMIN";
@@ -32,12 +39,16 @@ async function getBearerUserId(
   }
 
   const activeSession = await db
-    .collection<{ _id: string; userId: string; expiresAt: Date }>("session")
+    .collection<{
+      _id: MongoIdentifier;
+      userId: MongoIdentifier;
+      expiresAt: Date;
+    }>("session")
     .findOne({
-    _id: payload.sessionId,
-    userId: payload.sub,
-    expiresAt: { $gt: new Date() },
-  });
+      _id: { $in: mongoIdentifierCandidates(payload.sessionId) },
+      userId: { $in: mongoIdentifierCandidates(payload.sub) },
+      expiresAt: { $gt: new Date() },
+    });
 
   return activeSession ? payload.sub : null;
 }

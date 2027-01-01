@@ -109,7 +109,7 @@ export async function getDoctorByUserId(userId: string) {
 }
 
 export interface UpsertDoctorProfilePayload {
-  name: string;
+  name?: string;
   departmentId: string;
   specialties?: string[];
   qualifications?: string[];
@@ -123,7 +123,114 @@ export interface UpsertDoctorProfilePayload {
   image?: string;
 }
 
-export async function upsertMyDoctorProfile(user: { id: string; email: string; name: string; image?: string | null }, payload: UpsertDoctorProfilePayload) {
+function isConsultationMode(value: unknown): value is "ONLINE" | "IN_PERSON" {
+  return value === "ONLINE" || value === "IN_PERSON";
+}
+
+function parseDoctorProfilePayload(input: unknown): UpsertDoctorProfilePayload {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new ApiError(400, "A JSON object is required.");
+  }
+
+  const body = input as Record<string, unknown>;
+  const allowedFields = new Set([
+    "name",
+    "departmentId",
+    "specialties",
+    "qualifications",
+    "experienceYears",
+    "medicalLicenseNumber",
+    "consultationFee",
+    "clinicAffiliation",
+    "location",
+    "consultationModes",
+    "bio",
+    "image",
+  ]);
+  const unknownField = Object.keys(body).find((field) => !allowedFields.has(field));
+  if (unknownField) throw new ApiError(400, `Field "${unknownField}" is not allowed.`);
+
+  const requiredText = (key: string, maxLength: number): string => {
+    const value = body[key];
+    if (typeof value !== "string" || !value.trim() || value.trim().length > maxLength) {
+      throw new ApiError(400, `${key} is required and must be at most ${maxLength} characters.`);
+    }
+    return value.trim();
+  };
+  const optionalText = (key: string, maxLength: number): string | undefined => {
+    const value = body[key];
+    if (value === undefined) return undefined;
+    if (typeof value !== "string" || value.trim().length > maxLength) {
+      throw new ApiError(400, `${key} must be a string of at most ${maxLength} characters.`);
+    }
+    return value.trim();
+  };
+  const stringList = (key: string, maxItems: number): string[] | undefined => {
+    const value = body[key];
+    if (value === undefined) return undefined;
+    if (
+      !Array.isArray(value) ||
+      value.length > maxItems ||
+      !value.every((item) => typeof item === "string" && item.trim().length <= 120)
+    ) {
+      throw new ApiError(400, `${key} must be a list of up to ${maxItems} text values.`);
+    }
+    return value
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim())
+      .filter(Boolean);
+  };
+
+  const departmentId = requiredText("departmentId", 24);
+  if (!Types.ObjectId.isValid(departmentId)) throw new ApiError(400, "Invalid department.");
+  const experienceYears = body.experienceYears;
+  const consultationFee = body.consultationFee;
+  if (
+    typeof experienceYears !== "number" ||
+    !Number.isInteger(experienceYears) ||
+    experienceYears < 0 ||
+    experienceYears > 80
+  ) {
+    throw new ApiError(400, "Experience years must be an integer from 0 to 80.");
+  }
+  if (
+    typeof consultationFee !== "number" ||
+    !Number.isFinite(consultationFee) ||
+    consultationFee < 0
+  ) {
+    throw new ApiError(400, "Consultation fee must be a non-negative number.");
+  }
+
+  const modes = body.consultationModes;
+  let consultationModes: Array<"ONLINE" | "IN_PERSON"> | undefined;
+  if (modes !== undefined) {
+    if (!Array.isArray(modes) || modes.length === 0 || !modes.every(isConsultationMode)) {
+      throw new ApiError(400, "Select at least one valid consultation mode.");
+    }
+    consultationModes = [];
+    for (const mode of modes) {
+      if (isConsultationMode(mode)) consultationModes.push(mode);
+    }
+  }
+
+  return {
+    name: optionalText("name", 100),
+    departmentId,
+    specialties: stringList("specialties", 20),
+    qualifications: stringList("qualifications", 20),
+    experienceYears,
+    medicalLicenseNumber: requiredText("medicalLicenseNumber", 100),
+    consultationFee,
+    clinicAffiliation: optionalText("clinicAffiliation", 150),
+    location: requiredText("location", 120),
+    consultationModes,
+    bio: optionalText("bio", 1000),
+    image: optionalText("image", 2048),
+  };
+}
+
+export async function upsertMyDoctorProfile(user: { id: string; email: string; name: string; image?: string | null }, input: unknown) {
+  const payload = parseDoctorProfilePayload(input);
   const department = await DepartmentModel.findById(payload.departmentId).lean();
   if (!department) throw new ApiError(400, "Invalid department.");
 

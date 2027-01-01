@@ -14,6 +14,7 @@ import { appointmentRouter } from "./modules/appointments/appointment.routes.js"
 import { aiRouter } from "./modules/ai/ai.routes.js";
 import { analyticsRouter } from "./modules/analytics/analytics.routes.js";
 import { adminRouter } from "./modules/admin/admin.routes.js";
+import { adminManagementRouter } from "./modules/admin/admin-management.routes.js";
 import { paymentRouter } from "./modules/payments/payment.routes.js";
 import { reviewRouter } from "./modules/reviews/review.routes.js";
 import { prescriptionRouter } from "./modules/prescriptions/prescription.routes.js";
@@ -133,6 +134,7 @@ export function createApp(auth: AuthInstance): Application {
   app.use("/api/prescriptions", prescriptionRouter);
   app.use("/api/analytics", analyticsRouter);
   app.use("/api/admin", adminRouter);
+  app.use("/api/admin", adminManagementRouter);
   app.use("/api/ai", aiRouter);
   app.use("/api/contact", contactRouter);
 

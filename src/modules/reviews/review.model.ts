@@ -7,6 +7,14 @@ export interface ReviewDocument {
   appointmentId: Types.ObjectId;
   rating: number;
   comment: string;
+  isHidden: boolean;
+  moderationHistory: Array<{
+    action: "HIDDEN" | "RESTORED";
+    adminId: string;
+    adminName: string;
+    reason?: string;
+    createdAt: Date;
+  }>;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -19,6 +27,17 @@ const reviewSchema = new Schema<ReviewDocument>(
     appointmentId: { type: Schema.Types.ObjectId, ref: "Appointment", required: true, unique: true },
     rating: { type: Number, required: true, min: 1, max: 5 },
     comment: { type: String, required: true, trim: true },
+    isHidden: { type: Boolean, default: false, index: true },
+    moderationHistory: {
+      type: [{
+        action: { type: String, enum: ["HIDDEN", "RESTORED"], required: true },
+        adminId: { type: String, required: true },
+        adminName: { type: String, required: true },
+        reason: { type: String, maxlength: 500 },
+        createdAt: { type: Date, default: Date.now },
+      }],
+      default: [],
+    },
   },
   { timestamps: true },
 );

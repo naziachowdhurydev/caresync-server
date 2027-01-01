@@ -1,6 +1,8 @@
 import { Request, Response } from "express";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { sendResponse } from "../../utils/sendResponse.js";
+import type { AuthenticatedRequest } from "../../types/index.js";
+import { AdminAuditModel } from "../admin/admin-audit.model.js";
 import {
   createDepartment,
   deleteDepartment,
@@ -19,17 +21,38 @@ export const getAllDepartments = asyncHandler(async (_req: Request, res: Respons
   sendResponse({ res, statusCode: 200, message: "Departments retrieved successfully", data });
 });
 
-export const postDepartment = asyncHandler(async (req: Request, res: Response) => {
+export const postDepartment = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   const data = await createDepartment(req.body);
+  await AdminAuditModel.create({
+    adminId: req.user!.id,
+    adminEmail: req.user!.email,
+    action: "CREATE",
+    entity: "department",
+    entityId: String(data._id),
+  });
   sendResponse({ res, statusCode: 201, message: "Department created successfully", data });
 });
 
-export const patchDepartment = asyncHandler(async (req: Request, res: Response) => {
+export const patchDepartment = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   const data = await updateDepartment(req.params.id, req.body);
+  await AdminAuditModel.create({
+    adminId: req.user!.id,
+    adminEmail: req.user!.email,
+    action: "UPDATE",
+    entity: "department",
+    entityId: req.params.id,
+  });
   sendResponse({ res, statusCode: 200, message: "Department updated successfully", data });
 });
 
-export const removeDepartment = asyncHandler(async (req: Request, res: Response) => {
+export const removeDepartment = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   await deleteDepartment(req.params.id);
+  await AdminAuditModel.create({
+    adminId: req.user!.id,
+    adminEmail: req.user!.email,
+    action: "DELETE",
+    entity: "department",
+    entityId: req.params.id,
+  });
   sendResponse({ res, statusCode: 200, message: "Department deleted successfully" });
 });

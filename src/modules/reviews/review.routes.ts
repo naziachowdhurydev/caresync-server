@@ -17,7 +17,9 @@ reviewRouter.get(
   asyncHandler(async (req, res) => {
     const { doctorId } = req.params;
     if (!mongoose.Types.ObjectId.isValid(doctorId)) throw new ApiError(400, "Invalid doctor ID.");
-    const data = await ReviewModel.find({ doctorId }).sort({ createdAt: -1 }).lean();
+    const data = await ReviewModel.find({ doctorId, isHidden: { $ne: true } })
+      .sort({ createdAt: -1 })
+      .lean();
     sendResponse({ res, statusCode: 200, message: "Reviews retrieved successfully", data });
   }),
 );
@@ -52,7 +54,7 @@ reviewRouter.post(
     });
 
     const [stats] = await ReviewModel.aggregate([
-      { $match: { doctorId: appointment.doctorId } },
+      { $match: { doctorId: appointment.doctorId, isHidden: { $ne: true } } },
       { $group: { _id: "$doctorId", avg: { $avg: "$rating" }, count: { $sum: 1 } } },
     ]);
     await DoctorModel.findByIdAndUpdate(appointment.doctorId, {

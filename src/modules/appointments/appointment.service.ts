@@ -274,9 +274,62 @@ export async function listDoctorAppointments(doctorUserId: string) {
     .lean();
 }
 
-export async function listAllAppointments() {
+export interface AdminAppointmentFilters {
+  page: number;
+  limit: number;
+  search?: string;
+  doctor?: string;
+  patient?: string;
+  date?: string;
+  status?: AppointmentStatus;
+  paymentStatus?: "PENDING" | "PAID" | "FAILED" | "CANCELLED" | "REFUNDED";
+}
+
+export async function listAllAppointments(filters: AdminAppointmentFilters) {
   await releaseExpiredHolds();
-  return AppointmentModel.find().sort({ createdAt: -1 }).lean();
+  const query: Record<string, unknown> = {};
+  if (filters.doctor) {
+    const escaped = filters.doctor.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    query.doctorName = new RegExp(escaped, "i");
+  }
+  if (filters.patient) {
+    const escaped = filters.patient.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    query.$and = [
+      ...(Array.isArray(query.$and) ? query.$and : []),
+      { $or: [{ patientName: new RegExp(escaped, "i") }, { patientEmail: new RegExp(escaped, "i") }] },
+    ];
+  }
+  if (filters.date) query.appointmentDate = filters.date;
+  if (filters.status) query.status = filters.status;
+  if (filters.paymentStatus) query.paymentStatus = filters.paymentStatus;
+  if (filters.search) {
+    const escaped = filters.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const expression = new RegExp(escaped, "i");
+    query.$or = [
+      { bookingReference: expression },
+      { patientName: expression },
+      { patientEmail: expression },
+      { doctorName: expression },
+    ];
+  }
+
+  const [items, total] = await Promise.all([
+    AppointmentModel.find(query)
+      .sort({ createdAt: -1 })
+      .skip((filters.page - 1) * filters.limit)
+      .limit(filters.limit)
+      .lean(),
+    AppointmentModel.countDocuments(query),
+  ]);
+  return {
+    items,
+    meta: {
+      page: filters.page,
+      limit: filters.limit,
+      total,
+      totalPages: Math.ceil(total / filters.limit),
+    },
+  };
 }
 
 export async function updateAppointmentStatus(params: {

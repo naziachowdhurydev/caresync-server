@@ -2,6 +2,7 @@ import { Response } from "express";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { sendResponse } from "../../utils/sendResponse.js";
 import { AuthenticatedRequest } from "../../types/index.js";
+import { ApiError } from "../../utils/ApiError.js";
 import {
   createAppointment,
   getAppointmentById,
@@ -26,9 +27,66 @@ export const getDoctorQueue = asyncHandler(async (req: AuthenticatedRequest, res
   sendResponse({ res, statusCode: 200, message: "Appointments retrieved successfully", data });
 });
 
-export const getAppointmentsAdmin = asyncHandler(async (_req: AuthenticatedRequest, res: Response) => {
-  const data = await listAllAppointments();
-  sendResponse({ res, statusCode: 200, message: "Appointments retrieved successfully", data });
+function queryValue(value: unknown): string {
+  return typeof value === "string" ? value.trim() : "";
+}
+
+function positiveInteger(value: unknown, fallback: number, maximum: number): number {
+  const raw = queryValue(value);
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > maximum) {
+    throw new ApiError(400, `Query value must be an integer from 1 to ${maximum}.`);
+  }
+  return parsed;
+}
+
+export const getAppointmentsAdmin = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const { page = "1", limit = "20", search, doctor, patient, date, status, paymentStatus } = req.query;
+  const dateValue = queryValue(date);
+  if (dateValue) {
+    const parsedDate = new Date(`${dateValue}T00:00:00.000Z`);
+    if (
+      !/^\d{4}-\d{2}-\d{2}$/.test(dateValue) ||
+      !Number.isFinite(parsedDate.getTime()) ||
+      parsedDate.toISOString().slice(0, 10) !== dateValue
+    ) {
+      throw new ApiError(400, "Date must use YYYY-MM-DD.");
+    }
+  }
+  const validStatuses = ["PENDING_PAYMENT", "PENDING", "CONFIRMED", "IN_PROGRESS", "COMPLETED", "CANCELLED"];
+  const validPaymentStatuses = ["PENDING", "PAID", "FAILED", "CANCELLED", "REFUNDED"];
+  const statusValue = queryValue(status);
+  const paymentStatusValue = queryValue(paymentStatus);
+  if (statusValue && statusValue !== "ALL" && !validStatuses.includes(statusValue)) {
+    throw new ApiError(400, "Invalid appointment status.");
+  }
+  if (paymentStatusValue && paymentStatusValue !== "ALL" && !validPaymentStatuses.includes(paymentStatusValue)) {
+    throw new ApiError(400, "Invalid payment status.");
+  }
+  const doctorValue = queryValue(doctor);
+  const patientValue = queryValue(patient);
+  if (doctorValue.length > 120 || patientValue.length > 120) {
+    throw new ApiError(400, "Name filters must be 120 characters or less.");
+  }
+
+  const result = await listAllAppointments({
+    page: positiveInteger(page, 1, 1_000_000),
+    limit: positiveInteger(limit, 20, 100),
+    ...(queryValue(search) ? { search: queryValue(search).slice(0, 120) } : {}),
+    ...(doctorValue ? { doctor: doctorValue } : {}),
+    ...(patientValue ? { patient: patientValue } : {}),
+    ...(dateValue ? { date: dateValue } : {}),
+    ...(statusValue && statusValue !== "ALL" ? { status: statusValue as "PENDING_PAYMENT" | "PENDING" | "CONFIRMED" | "IN_PROGRESS" | "COMPLETED" | "CANCELLED" } : {}),
+    ...(paymentStatusValue && paymentStatusValue !== "ALL" ? { paymentStatus: paymentStatusValue as "PENDING" | "PAID" | "FAILED" | "CANCELLED" | "REFUNDED" } : {}),
+  });
+  sendResponse({
+    res,
+    statusCode: 200,
+    message: "Appointments retrieved successfully",
+    data: result.items,
+    meta: result.meta,
+  });
 });
 
 export const getAppointment = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {

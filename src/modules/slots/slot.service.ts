@@ -728,7 +728,7 @@ export async function deleteSlot(userId: string, slotId: string) {
 
 export async function listUnavailableDates(userId: string) {
   const doctor = await DoctorModel.findOne({ userId }).select("_id").lean();
-  if (!doctor) throw new ApiError(404, "Doctor profile not found.");
+  if (!doctor) return [];
   return UnavailableDateModel.find({ doctorId: doctor._id }).sort({ date: 1 }).lean();
 }
 

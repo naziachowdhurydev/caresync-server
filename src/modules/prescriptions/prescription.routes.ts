@@ -115,10 +115,12 @@ prescriptionRouter.get(
   "/doctor/mine",
   authenticate,
   authorize("OPERATOR"),
-  requireVerifiedOperator,
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const doctor = await DoctorModel.findOne({ userId: req.user!.id }).select("_id").lean();
-    if (!doctor) throw new ApiError(404, "Doctor profile not found.");
+    if (!doctor) {
+      sendResponse({ res, statusCode: 200, message: "Doctor prescriptions retrieved successfully", data: [] });
+      return;
+    }
     const data = await PrescriptionModel.find({ doctorId: doctor._id }).sort({ createdAt: -1 }).lean();
     sendResponse({ res, statusCode: 200, message: "Doctor prescriptions retrieved successfully", data });
   }),
@@ -137,7 +139,6 @@ prescriptionRouter.get(
 prescriptionRouter.get(
   "/appointment/:appointmentId",
   authenticate,
-  requireVerifiedOperator,
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const data = await PrescriptionModel.findOne({ appointmentId: req.params.appointmentId }).lean();
     if (!data) throw new ApiError(404, "Prescription not found.");
@@ -156,7 +157,6 @@ prescriptionRouter.get(
 prescriptionRouter.get(
   "/:id/pdf",
   authenticate,
-  requireVerifiedOperator,
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const data = await PrescriptionModel.findById(req.params.id).lean();
     if (!data) throw new ApiError(404, "Prescription not found.");

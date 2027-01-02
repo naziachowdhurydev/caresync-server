@@ -308,7 +308,12 @@ export async function listDoctorPatients(params: {
   status?: AppointmentStatus;
 }) {
   const doctor = await DoctorModel.findOne({ userId: params.doctorUserId }).select("_id").lean();
-  if (!doctor) throw new ApiError(404, "Doctor profile not found.");
+  if (!doctor) {
+    return {
+      data: [],
+      meta: { page: params.page, limit: params.limit, total: 0, totalPages: 0 },
+    };
+  }
 
   const filter: Record<string, unknown> = {
     doctorId: doctor._id,
@@ -468,6 +473,13 @@ export async function updateAppointmentStatus(params: {
 
   if (!isOwnerPatient && !isOwnerDoctor && !isAdmin) {
     throw new ApiError(403, "You do not have access to this appointment.");
+  }
+
+  if (actor.role === "OPERATOR" && nextStatus === "CONFIRMED") {
+    const doctor = await DoctorModel.findOne({ userId: actor.id }).select("verificationStatus").lean();
+    if (doctor?.verificationStatus !== "APPROVED") {
+      throw new ApiError(403, "Your doctor profile must be approved before accepting appointments.");
+    }
   }
 
   if (nextStatus === "CANCELLED") {

@@ -2,7 +2,6 @@ import { Router } from "express";
 import mongoose, { Types } from "mongoose";
 import { authenticate } from "../../middleware/authenticate.js";
 import { authorize } from "../../middleware/authorize.js";
-import { requireVerifiedOperator } from "../../middleware/requireVerifiedOperator.js";
 import { asyncHandler } from "../../utils/asyncHandler.js";
 import { sendResponse } from "../../utils/sendResponse.js";
 import { AuthenticatedRequest } from "../../types/index.js";
@@ -16,12 +15,10 @@ import { OperatorNotificationModel } from "../notifications/notification.model.j
 
 export const analyticsRouter = Router();
 
-analyticsRouter.use(authenticate, authorize("OPERATOR"), requireVerifiedOperator);
+analyticsRouter.use(authenticate, authorize("OPERATOR"));
 
 async function getDoctor(userId: string) {
-  const doctor = await DoctorModel.findOne({ userId }).lean();
-  if (!doctor) throw new ApiError(404, "Doctor profile not found.");
-  return doctor;
+  return DoctorModel.findOne({ userId }).lean();
 }
 
 function verifiedPaymentPipeline(doctorId: mongoose.Types.ObjectId) {
@@ -109,6 +106,19 @@ async function getVerifiedEarnings(doctorId: mongoose.Types.ObjectId) {
   };
 }
 
+function emptyVerifiedEarnings() {
+  return {
+    completedPaidAppointments: 0,
+    totalVerifiedAmount: 0,
+    totalEarnings: 0,
+    totalPlatformFees: 0,
+    unallocatedLegacyAmount: 0,
+    dailyEarnings: 0,
+    monthlyEarnings: 0,
+    verifiedPaymentCount: 0,
+  };
+}
+
 interface TransactionFilters {
   from?: string;
   to?: string;
@@ -181,6 +191,29 @@ analyticsRouter.get(
   "/operator",
   asyncHandler(async (req: AuthenticatedRequest, res) => {
     const doctor = await getDoctor(req.user!.id);
+    if (!doctor) {
+      const earnings = emptyVerifiedEarnings();
+      sendResponse({
+        res,
+        statusCode: 200,
+        message: "Operator analytics retrieved successfully",
+        data: {
+          totalAppointments: 0,
+          todayAppointments: 0,
+          pendingAppointments: 0,
+          confirmedAppointments: 0,
+          completedAppointments: 0,
+          totalRevenue: 0,
+          averageRating: 0,
+          reviewCount: 0,
+          earnings,
+          upcomingAppointments: [],
+          recentAppointments: [],
+          monthlyVolume: [],
+        },
+      });
+      return;
+    }
     const doctorId = new mongoose.Types.ObjectId(String(doctor._id));
     const today = todayInDhaka();
     const now = new Intl.DateTimeFormat("en-GB", {
@@ -276,6 +309,15 @@ analyticsRouter.get(
       throw new ApiError(400, "Invalid payment status.");
     }
     const doctor = await getDoctor(req.user!.id);
+    if (!doctor) {
+      sendResponse({
+        res,
+        statusCode: 200,
+        message: "Verified earnings retrieved successfully",
+        data: { ...emptyVerifiedEarnings(), transactions: [] },
+      });
+      return;
+    }
     const doctorId = new mongoose.Types.ObjectId(String(doctor._id));
     const [summary, transactions] = await Promise.all([
       getVerifiedEarnings(doctorId),
@@ -302,6 +344,15 @@ analyticsRouter.get(
       throw new ApiError(400, "Invalid review sort option.");
     }
     const doctor = await getDoctor(req.user!.id);
+    if (!doctor) {
+      sendResponse({
+        res,
+        statusCode: 200,
+        message: "Doctor reviews retrieved successfully",
+        data: { reviews: [], averageRating: 0, reviewCount: 0, ratingDistribution: [] },
+      });
+      return;
+    }
     const doctorId = new mongoose.Types.ObjectId(String(doctor._id));
     const sortOrder: Record<string, 1 | -1> = { createdAt: -1 };
     if (sort === "rating-high") sortOrder.rating = -1;

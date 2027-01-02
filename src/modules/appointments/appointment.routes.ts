@@ -1,7 +1,6 @@
 import { Router } from "express";
 import { authenticate } from "../../middleware/authenticate.js";
 import { authorize } from "../../middleware/authorize.js";
-import { requireVerifiedOperator } from "../../middleware/requireVerifiedOperator.js";
 import {
   getAppointment,
   getAppointmentsAdmin,
@@ -15,7 +14,7 @@ import {
 
 export const appointmentRouter = Router();
 
-appointmentRouter.use(authenticate, requireVerifiedOperator);
+appointmentRouter.use(authenticate);
 appointmentRouter.post("/", authorize("USER"), postAppointment);
 appointmentRouter.get("/mine", authorize("USER"), getMyAppointments);
 appointmentRouter.get("/doctor/queue", authorize("OPERATOR"), getDoctorQueue);

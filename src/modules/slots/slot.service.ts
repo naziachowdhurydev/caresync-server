@@ -137,6 +137,26 @@ async function ensureNoOverlap(params: {
   }
 }
 
+async function ensureNoActiveAppointmentOverlap(params: {
+  doctorId: Types.ObjectId | string;
+  date: string;
+  startTime: string;
+  endTime: string;
+}) {
+  const appointments = await AppointmentModel.find({
+    doctorId: typeof params.doctorId === "string" ? new Types.ObjectId(params.doctorId) : params.doctorId,
+    appointmentDate: params.date,
+    status: { $in: ACTIVE_APPOINTMENT_STATUSES },
+  })
+    .select("startTime endTime")
+    .lean();
+  const start = toMinutes(params.startTime);
+  const end = toMinutes(params.endTime);
+  if (appointments.some((appointment) => start < toMinutes(appointment.endTime) && end > toMinutes(appointment.startTime))) {
+    throw new ApiError(409, "Availability cannot overlap with an active appointment.");
+  }
+}
+
 export async function createSlot(userId: string, payload: SlotPayload) {
   await assertSlotPayload(payload);
   const doctor = await DoctorModel.findOne({ userId });
@@ -151,6 +171,12 @@ export async function createSlot(userId: string, payload: SlotPayload) {
   await assertDateAvailable(doctor._id, payload.date);
   await releaseExpiredHolds();
   await ensureNoOverlap({
+    doctorId: doctor._id,
+    date: payload.date,
+    startTime: payload.startTime,
+    endTime: payload.endTime,
+  });
+  await ensureNoActiveAppointmentOverlap({
     doctorId: doctor._id,
     date: payload.date,
     startTime: payload.startTime,
@@ -471,6 +497,12 @@ export async function createAdminSlot(doctorId: string, value: unknown) {
     endTime: payload.endTime,
     ...(existing ? { excludeId: String(existing._id) } : {}),
   });
+  await ensureNoActiveAppointmentOverlap({
+    doctorId: doctor._id,
+    date: payload.date,
+    startTime: payload.startTime,
+    endTime: payload.endTime,
+  });
   if (existing) {
     const appointment = await AppointmentModel.exists({
       slotId: existing._id,
@@ -531,6 +563,12 @@ export async function updateAdminSlot(slotId: string, value: unknown) {
     endTime: next.endTime,
     excludeId: slotId,
   });
+  await ensureNoActiveAppointmentOverlap({
+    doctorId: slot.doctorId,
+    date: next.date,
+    startTime: next.startTime,
+    endTime: next.endTime,
+  });
   Object.assign(slot, next);
   try {
     await slot.save();
@@ -562,7 +600,7 @@ export async function deleteAdminSlot(slotId: string) {
   await slot.save();
 }
 
-export async function updateSlot(userId: string, slotId: string, payload: Partial<SlotPayload>) {
+export async function updateSlot(userId: string, slotId: string, value: unknown) {
   if (!Types.ObjectId.isValid(slotId)) {
     throw new ApiError(404, "Slot not found.");
   }
@@ -572,12 +610,13 @@ export async function updateSlot(userId: string, slotId: string, payload: Partia
   if (!slot.isActive) throw new ApiError(409, "Inactive slots cannot be edited.");
   if (slot.isBooked) throw new ApiError(409, "Booked slots cannot be edited.");
 
+  const changes = readAdminSlotPayload(value, true);
   const next: SlotPayload = {
-    date: typeof payload.date === "string" ? payload.date : slot.date,
-    startTime: typeof payload.startTime === "string" ? payload.startTime : slot.startTime,
-    endTime: typeof payload.endTime === "string" ? payload.endTime : slot.endTime,
-    consultationMode: payload.consultationMode ?? slot.consultationMode,
-    fee: typeof payload.fee === "number" ? payload.fee : slot.fee,
+    date: changes.date ?? slot.date,
+    startTime: changes.startTime ?? slot.startTime,
+    endTime: changes.endTime ?? slot.endTime,
+    consultationMode: changes.consultationMode ?? slot.consultationMode,
+    fee: changes.fee ?? slot.fee,
   };
   await assertSlotPayload(next);
   await assertDateAvailable(slot.doctorId, next.date);
@@ -609,6 +648,12 @@ export async function deleteSlot(userId: string, slotId: string) {
   const slot = await SlotModel.findOne({ _id: slotId, doctorUserId: userId });
   if (!slot) throw new ApiError(404, "Slot not found.");
   if (slot.isBooked) throw new ApiError(409, "Booked slots cannot be deleted.");
+  await ensureNoActiveAppointmentOverlap({
+    doctorId: slot.doctorId,
+    date: slot.date,
+    startTime: slot.startTime,
+    endTime: slot.endTime,
+  });
   slot.isActive = false;
   await slot.save();
   return slot.toObject();

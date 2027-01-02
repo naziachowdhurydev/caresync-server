@@ -12,6 +12,7 @@ import {
   makeTransactionId,
 } from "../payments/payment.utils.js";
 import { SlotModel } from "../slots/slot.model.js";
+import { UnavailableDateModel } from "../slots/unavailable-date.model.js";
 import { PlatformSettingsModel } from "../admin/platform-settings.model.js";
 import { UserModel } from "../users/user.model.js";
 import {
@@ -151,6 +152,9 @@ export async function createAppointment(user: AuthUser, payload: CreateAppointme
   }
   if (slot.consultationMode !== consultationMode) {
     throw new ApiError(400, "This slot is not available in the selected consultation mode.");
+  }
+  if (await UnavailableDateModel.exists({ doctorId: doctor._id, date: slot.date })) {
+    throw new ApiError(409, SLOT_UNAVAILABLE_MESSAGE);
   }
 
   const conflictingAppointment = await AppointmentModel.exists({
@@ -331,7 +335,7 @@ export async function listDoctorPatients(params: {
           },
         },
       },
-      { $project: { name: 1, email: 1, appointmentCount: 1, appointments: { $slice: ["$appointments", 10] } } },
+      { $project: { name: 1, email: 1, latestAppointmentDate: 1, appointmentCount: 1, appointments: { $slice: ["$appointments", 10] } } },
       { $sort: { latestAppointmentDate: -1, name: 1 } },
       { $skip: (params.page - 1) * params.limit },
       { $limit: params.limit },

@@ -10,6 +10,8 @@ import { AuthenticatedRequest } from "../../types/index.js";
 import { PrescriptionModel } from "./prescription.model.js";
 import { AppointmentModel } from "../appointments/appointment.model.js";
 import { DoctorModel } from "../doctors/doctor.model.js";
+import { Types } from "mongoose";
+import { isValidDateString } from "../../utils/dateTime.js";
 
 export const prescriptionRouter = Router();
 
@@ -19,25 +21,45 @@ prescriptionRouter.post(
   authorize("OPERATOR"),
   requireVerifiedOperator,
   asyncHandler(async (req: AuthenticatedRequest, res) => {
-    const body = req.body as {
-      appointmentId?: string;
-      diagnosis?: string;
-      medications?: Array<{ name: string; dosage: string; frequency: string; duration: string }>;
-      instructions?: string;
-      consultationNotes?: string;
-      followUpDate?: string;
-    };
-    if (!body.appointmentId) throw new ApiError(400, "Appointment ID is required.");
-    if (!body.diagnosis?.trim()) throw new ApiError(400, "Diagnosis is required.");
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+      throw new ApiError(400, "A prescription object is required.");
+    }
+    const body = req.body as Record<string, unknown>;
+    const allowed = new Set(["appointmentId", "diagnosis", "medications", "instructions", "consultationNotes", "followUpDate"]);
+    const unknown = Object.keys(body).find((key) => !allowed.has(key));
+    if (unknown) throw new ApiError(400, `Field "${unknown}" is not allowed.`);
+    if (typeof body.appointmentId !== "string" || !Types.ObjectId.isValid(body.appointmentId)) {
+      throw new ApiError(400, "A valid appointment ID is required.");
+    }
+    if (typeof body.diagnosis !== "string" || !body.diagnosis.trim()) throw new ApiError(400, "Diagnosis is required.");
+    if (body.instructions !== undefined && typeof body.instructions !== "string") {
+      throw new ApiError(400, "Instructions must be a string.");
+    }
+    if (body.consultationNotes !== undefined && typeof body.consultationNotes !== "string") {
+      throw new ApiError(400, "Consultation notes must be a string.");
+    }
+    if (body.followUpDate !== undefined && typeof body.followUpDate !== "string") {
+      throw new ApiError(400, "Follow-up date must be a date string.");
+    }
+    if (typeof body.followUpDate === "string" && body.followUpDate && !isValidDateString(body.followUpDate)) {
+      throw new ApiError(400, "Follow-up date must use YYYY-MM-DD.");
+    }
     if (body.diagnosis.trim().length > 1000) throw new ApiError(400, "Diagnosis must be 1000 characters or less.");
-    if (body.instructions && body.instructions.length > 2000) throw new ApiError(400, "Instructions must be 2000 characters or less.");
-    if (body.consultationNotes && body.consultationNotes.length > 5000) {
+    if (typeof body.instructions === "string" && body.instructions.length > 2000) throw new ApiError(400, "Instructions must be 2000 characters or less.");
+    if (typeof body.consultationNotes === "string" && body.consultationNotes.length > 5000) {
       throw new ApiError(400, "Consultation notes must be 5000 characters or less.");
     }
-    if ((body.medications ?? []).length > 30) throw new ApiError(400, "A prescription can contain up to 30 medications.");
-    const meds = (body.medications ?? []).map((medication) => {
+    if (body.medications !== undefined && !Array.isArray(body.medications)) {
+      throw new ApiError(400, "Medications must be a list.");
+    }
+    const medicationList = Array.isArray(body.medications) ? body.medications : [];
+    if (medicationList.length > 30) throw new ApiError(400, "A prescription can contain up to 30 medications.");
+    const meds = medicationList.map((value: unknown) => {
+      if (!value || typeof value !== "object" || Array.isArray(value)) {
+        throw new ApiError(400, "Every medication must be an object.");
+      }
+      const medication = value as Record<string, unknown>;
       if (
-        !medication ||
         typeof medication.name !== "string" ||
         !medication.name.trim() ||
         typeof medication.dosage !== "string" ||
@@ -76,9 +98,9 @@ prescriptionRouter.post(
       patientName: appointment.patientName,
       diagnosis: body.diagnosis.trim(),
       medications: meds,
-      instructions: body.instructions?.trim() || undefined,
-      consultationNotes: body.consultationNotes?.trim() || undefined,
-      followUpDate: body.followUpDate?.trim() || undefined,
+      instructions: typeof body.instructions === "string" ? body.instructions.trim() || undefined : undefined,
+      consultationNotes: typeof body.consultationNotes === "string" ? body.consultationNotes.trim() || undefined : undefined,
+      followUpDate: typeof body.followUpDate === "string" ? body.followUpDate.trim() || undefined : undefined,
     };
 
     const data = existing

@@ -365,7 +365,7 @@ export async function upsertMyDoctorProfile(
   const update = {
     userId: user.id,
     name: payload.name?.trim() || user.name,
-    phone: payload.phone?.trim() || user.phone || undefined,
+    phone: payload.phone === undefined ? user.phone || undefined : payload.phone.trim() || undefined,
     ...(payload.gender ? { gender: payload.gender } : {}),
     email: user.email,
     image: payload.image?.trim() || user.image || undefined,

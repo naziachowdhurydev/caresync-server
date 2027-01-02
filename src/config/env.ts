@@ -110,14 +110,29 @@ const betterAuthUrl = (
   serverUrl ||
   (nodeEnv === "production" ? "" : `http://localhost:${port}`)
 ).replace(/\/$/, "");
-const frontendUrlConfig =
-  clean(process.env.FRONTEND_URL) ||
-  clean(process.env.CLIENT_URL) ||
+const clientUrlConfig =
+  clean(process.env.CLIENT_URL) || clean(process.env.FRONTEND_URL);
+const clientUrl =
+  parseOrigins([clientUrlConfig])[0] ??
   (nodeEnv === "production" ? "" : "http://localhost:3000");
-const frontendUrl = frontendUrlConfig.split(",")[0]?.trim() ?? "";
-const corsOrigins = parseOrigins([frontendUrlConfig, process.env.CORS_ORIGIN]);
+const developmentOrigins =
+  nodeEnv === "production"
+    ? undefined
+    : "http://localhost:3000,http://127.0.0.1:3000";
+const hasPrimaryCorsConfig =
+  Boolean(clean(process.env.CLIENT_URL)) ||
+  Boolean(clean(process.env.CORS_ORIGINS));
+const corsOrigins = parseOrigins([
+  clientUrlConfig,
+  process.env.CORS_ORIGINS,
+  hasPrimaryCorsConfig ? undefined : process.env.CORS_ORIGIN,
+  developmentOrigins,
+]);
 if (nodeEnv === "production" && corsOrigins.some(isLocalhostUrl)) {
   throw new Error("Production CORS origins must not use localhost.");
+}
+if (nodeEnv === "production" && clientUrl && isLocalhostUrl(clientUrl)) {
+  throw new Error("The production client URL must not use localhost.");
 }
 const sslcommerzStoreId = credential("SSLCOMMERZ_STORE_ID");
 const sslcommerzStorePassword = credential("SSLCOMMERZ_STORE_PASSWORD");
@@ -126,7 +141,7 @@ const sslcommerzIsLive = parseBoolean(process.env.SSLCOMMERZ_IS_LIVE);
 export const env = {
   nodeEnv,
   port,
-  clientUrl: frontendUrl ? parseOrigins([frontendUrl])[0] : "",
+  clientUrl,
   corsOrigins,
   serverUrl,
   mongoUri: required("MONGODB_URI"),

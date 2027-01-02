@@ -47,8 +47,11 @@ Copy `.env.example` to `.env` for local development. In Vercel, add production v
 ```dotenv
 PORT=5000
 NODE_ENV=development
-FRONTEND_URL=http://localhost:3000
-CORS_ORIGIN=http://localhost:3000
+CLIENT_URL=http://localhost:3000
+CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000
+# Optional legacy aliases
+FRONTEND_URL=
+CORS_ORIGIN=
 SERVER_URL=http://localhost:5000
 MONGODB_URI=
 MONGODB_DB_NAME=caresync
@@ -69,7 +72,7 @@ SEED_ADMIN_NAME=
 
 Use a strong, unique `BETTER_AUTH_SECRET`. `MONGODB_URI` and `BETTER_AUTH_SECRET` are required at runtime. Google, Gemini, image-hosting, and SSLCommerz credentials are optional until those features are configured. SSLCommerz secrets belong only in the backend environment.
 
-`FRONTEND_URL` is the primary frontend origin. `CORS_ORIGIN` accepts exact comma-separated HTTP(S) origins; paths, wildcard, and localhost production origins are rejected. `CLIENT_URL` remains supported as a legacy alias. Production cookies use `Secure` and `SameSite=None` for cross-origin API calls. The client sends credentials; do not use wildcard CORS origins.
+`CLIENT_URL` is the primary frontend origin used for payment-result redirects. `CORS_ORIGINS` accepts comma-separated exact HTTP(S) frontend origins. The legacy `FRONTEND_URL` and `CORS_ORIGIN` variables are used only when the corresponding primary configuration is absent. Local development allows `http://localhost:3000` and `http://127.0.0.1:3000` by default. Production must list only the actual frontend origin(s), without paths or wildcards, and must not include localhost. `SERVER_URL` is the public backend origin used to construct SSLCommerz callback URLs. Production cookies use `Secure` and `SameSite=None` for cross-origin API calls; the client continues sending credentials.
 
 ### Better Auth JWT and API authorization
 
@@ -82,12 +85,40 @@ Use a strong, unique `BETTER_AUTH_SECRET`. `MONGODB_URI` and `BETTER_AUTH_SECRET
 
 ### SSLCommerz
 
-1. Create a sandbox merchant account at https://developer.sslcommerz.com/ and add the sandbox Store ID and Store Password as `SSLCOMMERZ_STORE_ID` and `SSLCOMMERZ_STORE_PASSWORD` in the Vercel backend project's environment settings. Keep `SSLCOMMERZ_IS_LIVE=false` until live credentials are configured.
-2. Leave `SERVER_URL` as the public base URL of this API server. Locally it is `http://localhost:5000`. In production it must be the deployed HTTPS backend URL; localhost callback URLs are rejected in production.
+1. Create a sandbox merchant account at https://developer.sslcommerz.com/ and add the sandbox Store ID and Store Password as `SSLCOMMERZ_STORE_ID` and `SSLCOMMERZ_STORE_PASSWORD` to the backend host's environment (Render or Vercel). Keep `SSLCOMMERZ_IS_LIVE=false` until live credentials are configured.
+2. Set `SERVER_URL` to the public base URL of this API server. Locally it is `http://localhost:5000`; in production it must be the deployed HTTPS backend URL. Set `CLIENT_URL` to the frontend origin that should receive payment-result redirects. The backend constructs the success, fail, cancel, and IPN callback URLs from `SERVER_URL`.
 3. Redeploy after changing environment values. Startup logs report whether each credential is set (never their values), the mode, callback base URL, and which env file was loaded.
-4. Payment API: `POST /api/payments/initiate` (authenticated patient), callbacks `POST /api/payments/success`, `/fail`, `/cancel`, and `/ipn`. Amounts are read from MongoDB, and success/IPN callbacks are verified server-side through the SSLCommerz validation API before a payment is marked `PAID` and an appointment `CONFIRMED`.
+4. Payment API: `POST /api/payments/initiate` (authenticated patient), callbacks `POST /api/payments/success`, `/fail`, `/cancel`, and `/ipn`. Callbacks accept SSLCommerz form posts and JSON. Gateway callback requests bypass frontend CORS origin checks only on these four public callback routes; ordinary API CORS remains allowlist-based. Success/IPN callbacks are verified server-side against the transaction, appointment/payment references, amount, and currency before MongoDB status updates. The browser receives only the opaque transaction reference and fetches its status through the authenticated, owner-checked API.
 
 SSLCommerz credentials are optional for local demo mode, but online payment returns HTTP 503 with a clear configuration error until both `SSLCOMMERZ_STORE_ID` and `SSLCOMMERZ_STORE_PASSWORD` contain real values.
+
+### Render backend with Vercel frontend
+
+The repository includes Vercel configuration for both applications but no Render service configuration. If the API is hosted on Render and the client on Vercel, use the actual public domains shown by those providers; do not use preview URLs or localhost in production.
+
+Set these variables on the **Render backend service**:
+
+```text
+NODE_ENV=production
+CLIENT_URL=https://<actual-vercel-frontend-origin>
+CORS_ORIGINS=https://<actual-vercel-frontend-origin>,https://<additional-frontend-origin-if-used>
+SERVER_URL=https://<actual-render-backend-origin>
+BETTER_AUTH_URL=https://<actual-render-backend-origin>
+MONGODB_URI=<MongoDB connection string>
+MONGODB_DB_NAME=caresync
+BETTER_AUTH_SECRET=<strong server-only secret>
+SSLCOMMERZ_STORE_ID=<sandbox store ID>
+SSLCOMMERZ_STORE_PASSWORD=<sandbox store password>
+SSLCOMMERZ_IS_LIVE=false
+```
+
+Set this variable on the **Vercel client project** and redeploy the client:
+
+```text
+NEXT_PUBLIC_API_URL=https://<actual-render-backend-origin>/api
+```
+
+Replace each placeholder with the current deployed origin (scheme and hostname only; no path or trailing slash, except `/api` on `NEXT_PUBLIC_API_URL`). Keep all SSLCommerz credentials and `BETTER_AUTH_SECRET` only in the backend environment. For local tests use `CLIENT_URL=http://localhost:3000`, `CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000`, and `SERVER_URL=http://localhost:5000`.
 
 ## API checks
 
@@ -112,8 +143,8 @@ The Vercel Express adapter uses `src/index.ts`, which exports the Express applic
    BETTER_AUTH_SECRET=<long random secret>
    BETTER_AUTH_URL=https://caresync-server-six.vercel.app
    SERVER_URL=https://caresync-server-six.vercel.app
-   FRONTEND_URL=https://caresync-client-sigma.vercel.app
-   CORS_ORIGIN=https://caresync-client-sigma.vercel.app
+   CLIENT_URL=https://caresync-client-sigma.vercel.app
+   CORS_ORIGINS=https://caresync-client-sigma.vercel.app
    SSLCOMMERZ_IS_LIVE=false
    ```
 
@@ -130,7 +161,7 @@ The Vercel Express adapter uses `src/index.ts`, which exports the Express applic
 
 ## Better Auth and Google OAuth
 
-- Set `BETTER_AUTH_URL` and `SERVER_URL` to the actual backend Vercel origin and `FRONTEND_URL`/`CORS_ORIGIN` to the exact frontend origin(s), with no path or wildcard.
+- Set `BETTER_AUTH_URL` and `SERVER_URL` to the actual backend Vercel origin and `CLIENT_URL`/`CORS_ORIGINS` to the exact frontend origin(s), with no path or wildcard. The old `FRONTEND_URL`/`CORS_ORIGIN` names remain accepted for compatibility.
 - `SameSite=None; Secure` cookies support cross-origin requests over HTTPS. Browsers may restrict third-party cookies across unrelated deployment domains; custom frontend/API domains under the same registrable domain are preferable for session persistence.
 - The Express app mounts Better Auth at `/api/auth`; `BETTER_AUTH_URL` is the backend origin without a path. Therefore, the Google redirect URI is:
 
@@ -141,7 +172,7 @@ The Vercel Express adapter uses `src/index.ts`, which exports the Express applic
 
 - The production backend origin above responds at `/api/health`. The active frontend project alias verified in Vercel is `https://caresync-client-sigma.vercel.app`.
 - In Google Cloud Console, create an OAuth consent screen and a Web application OAuth client. Add `http://localhost:3000` and the confirmed production frontend origin as authorized JavaScript origins. Add the exact local and production redirect URIs above as authorized redirect URIs.
-- Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the backend environment only. In Vercel, configure them with `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `FRONTEND_URL`, and `CORS_ORIGIN` under the CareSync-Server project, then redeploy the backend. The client uses its existing `NEXT_PUBLIC_API_URL` and must not contain OAuth secrets.
+- Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` in the backend environment only. In Vercel, configure them with `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL`, `CLIENT_URL`, and `CORS_ORIGINS` under the CareSync-Server project, then redeploy the backend. The client uses its existing `NEXT_PUBLIC_API_URL` and must not contain OAuth secrets.
 - Account linking only accepts a matching Google identity when Google reports the email as verified. New social accounts receive `USER`; the server-side user creation hook does not accept `ADMIN`, and a Google sign-in does not submit a role.
 - Login/register OAuth returns to a validated internal `callbackURL` when one was requested, or `/dashboard` otherwise; the dashboard route selects the destination from the authenticated role. OAuth errors return to `/login` while retaining only a safe internal callback. Better Auth validates frontend origins against the configured trusted origins.
 

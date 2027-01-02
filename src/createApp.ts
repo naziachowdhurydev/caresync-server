@@ -4,6 +4,7 @@ import { toNodeHandler } from "better-auth/node";
 import type { AuthInstance } from "./config/auth.js";
 import { env } from "./config/env.js";
 import { errorHandler, notFoundHandler } from "./middleware/errorHandler.js";
+import { ApiError } from "./utils/ApiError.js";
 import { departmentRouter } from "./modules/departments/department.routes.js";
 import { doctorRouter } from "./modules/doctors/doctor.routes.js";
 import { userRouter } from "./modules/users/user.routes.js";
@@ -55,6 +56,12 @@ function securityHeaders(_req: Request, res: Response, next: NextFunction): void
 }
 
 const sensitiveRequestCounts = new Map<string, { count: number; resetAt: number }>();
+const paymentCallbackPaths = new Set([
+  "/api/payments/success",
+  "/api/payments/fail",
+  "/api/payments/cancel",
+  "/api/payments/ipn",
+]);
 
 function sensitiveRateLimit(req: Request, res: Response, next: NextFunction): void {
   if (!["/api/auth", "/api/payments", "/api/ai"].some((prefix) => req.path.startsWith(prefix))) {
@@ -91,18 +98,25 @@ export function createApp(auth: AuthInstance): Application {
   app.use(securityHeaders);
   app.use(sensitiveRateLimit);
 
-  app.use(
-    cors({
-      origin(origin, callback) {
-        if (!origin || env.corsOrigins.includes(origin)) {
-          callback(null, true);
-          return;
-        }
-        callback(new Error("Origin is not allowed by CORS."));
-      },
-      credentials: true,
-    }),
-  );
+  const corsMiddleware = cors({
+    origin(origin, callback) {
+      if (origin && env.corsOrigins.includes(origin)) {
+        callback(null, origin);
+        return;
+      }
+      callback(new ApiError(403, "Origin is not allowed by CORS."));
+    },
+    credentials: true,
+  });
+  app.use((req, res, next) => {
+    const isPaymentCallback =
+      req.method === "POST" && paymentCallbackPaths.has(req.path);
+    if (!req.headers.origin || isPaymentCallback) {
+      next();
+      return;
+    }
+    corsMiddleware(req, res, next);
+  });
 
   // Parse JSON for auth routes so we can enforce password/role rules, then hand off to Better Auth.
   app.use("/api/auth", express.json());

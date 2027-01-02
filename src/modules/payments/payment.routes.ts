@@ -88,8 +88,12 @@ paymentRouter.post(
       res.redirect(clientFailedUrl(tranId, "payment_not_found"));
       return;
     }
-    if (payment.status === "PAID") {
+    if (payment.status === "PAID" && payment.validationStatus === "VALID") {
       res.redirect(clientSuccessUrl(tranId));
+      return;
+    }
+    if (payment.status === "PAID") {
+      res.redirect(clientFailedUrl(tranId, "validation_failed"));
       return;
     }
     if (payment.status === "REFUNDED") {
@@ -149,7 +153,7 @@ paymentRouter.post(
     } catch (error) {
       logCallbackError("Payment fail callback failed", error);
     }
-    if (payment?.status === "PAID") {
+    if (payment?.status === "PAID" && payment.validationStatus === "VALID") {
       res.redirect(clientSuccessUrl(tranId));
       return;
     }
@@ -168,7 +172,7 @@ paymentRouter.post(
     } catch (error) {
       logCallbackError("Payment cancel callback failed", error);
     }
-    if (payment?.status === "PAID") {
+    if (payment?.status === "PAID" && payment.validationStatus === "VALID") {
       res.redirect(clientSuccessUrl(tranId));
       return;
     }
@@ -189,7 +193,7 @@ paymentRouter.post(
     if (!payment) {
       throw new ApiError(404, "Payment record not found.");
     }
-    if (payment.status === "PAID") {
+    if (payment.status === "PAID" && payment.validationStatus === "VALID") {
       sendResponse({
         res,
         statusCode: 200,
@@ -197,6 +201,9 @@ paymentRouter.post(
         data: { transactionId: tranId, status: "PAID" },
       });
       return;
+    }
+    if (payment.status === "PAID") {
+      throw new ApiError(409, "Payment is marked paid but has no valid gateway verification.");
     }
     if (payment.status === "REFUNDED") {
       throw new ApiError(409, "Refunded payments cannot be processed.");

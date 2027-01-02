@@ -99,6 +99,15 @@ function getPaymentCallbackBaseUrl(): string {
   return baseUrl;
 }
 
+function assertPaymentRedirectConfigured(): void {
+  if (!env.clientUrl) {
+    throw new ApiError(
+      503,
+      "Online payment is currently unavailable because the frontend redirect URL is not configured.",
+    );
+  }
+}
+
 function amountsMatch(a: number, b: number): boolean {
   return Number.isFinite(a) && Number.isFinite(b) && Math.abs(a - b) < 0.01;
 }
@@ -174,6 +183,15 @@ export async function verifySslCommerzPayment(
   const verifiedValId = asString(record.val_id);
   if (!verifiedValId || verifiedValId !== valId) {
     throw new ApiError(400, "SSLCommerz validation ID mismatch.");
+  }
+
+  const verifiedAppointmentId = asString(record.value_a);
+  if (verifiedAppointmentId !== String(payment.appointmentId)) {
+    throw new ApiError(400, "SSLCommerz appointment reference mismatch.");
+  }
+  const verifiedPaymentId = asString(record.value_d);
+  if (verifiedPaymentId !== String(payment._id)) {
+    throw new ApiError(400, "SSLCommerz payment reference mismatch.");
   }
 
   if (record.amount === undefined || record.amount === null) {
@@ -279,6 +297,9 @@ export async function markPaymentPaid(
   }
   if (paidPayment.status === "REFUNDED") {
     throw new ApiError(409, "Refunded payments cannot be marked as paid.");
+  }
+  if (paidPayment.status === "PAID" && paidPayment.validationStatus !== "VALID") {
+    throw new ApiError(409, "Payment has no valid gateway verification.");
   }
   if (paidPayment.status !== "PAID") {
     throw new ApiError(409, "Payment is no longer awaiting completion.");
@@ -401,6 +422,7 @@ export async function initiatePayment(user: AuthUser, rawAppointmentId: unknown)
   }
 
   assertGatewayConfigured();
+  assertPaymentRedirectConfigured();
   const callbackBaseUrl = getPaymentCallbackBaseUrl();
 
   const amounts = calculatePaymentAmounts(Number(appointment.totalAmount));

@@ -113,6 +113,9 @@ export async function createSlot(userId: string, payload: SlotPayload) {
   if (doctor.verificationStatus !== "APPROVED") {
     throw new ApiError(403, "Doctor profile must be approved before creating slots.");
   }
+  if (!doctor.consultationModes.includes(payload.consultationMode)) {
+    throw new ApiError(400, "The doctor does not offer this consultation mode.");
+  }
 
   await releaseExpiredHolds();
   await ensureNoOverlap({
@@ -194,8 +197,6 @@ export async function listDoctorSlots(doctorId: string, date?: string, mode?: st
 
   const rawFilter: Record<string, unknown> = {
     ...doctorSlotMatch(doctor._id),
-    isActive: true,
-    isBooked: false,
   };
   if (date) {
     rawFilter.date = date;
@@ -211,21 +212,52 @@ export async function listDoctorSlots(doctorId: string, date?: string, mode?: st
     doctorId: doctor._id,
     status: { $in: ACTIVE_APPOINTMENT_STATUSES },
   })
-    .select("appointmentDate startTime")
+    .select("slotId appointmentDate startTime")
     .lean();
   const occupiedKeys = new Set(
-    activeAppointments.map((item) => `${item.appointmentDate}|${item.startTime}`),
+    activeAppointments.flatMap((item) => [
+      `${String(item.slotId)}|${item.appointmentDate}|${item.startTime}`,
+      `${item.appointmentDate}|${item.startTime}`,
+    ]),
   );
 
-  const seen = new Set<string>();
-  const result = [];
+  const groupedSlots = new Map<string, StoredSlot[]>();
   for (const slot of slots) {
-    if (isSlotInPast(slot.date, slot.startTime)) continue;
-    if (occupiedKeys.has(`${slot.date}|${slot.startTime}`)) continue;
     const key = slotIdentityKey(slot);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    result.push(slot);
+    const group = groupedSlots.get(key) ?? [];
+    group.push(slot);
+    groupedSlots.set(key, group);
+  }
+
+  const result = [];
+  for (const group of groupedSlots.values()) {
+    const slot =
+      group.find((candidate) => candidate.isActive && !candidate.isBooked) ??
+      group.find((candidate) => candidate.isActive) ??
+      group[0];
+    const isBooked =
+      group.some((candidate) => candidate.isBooked) ||
+      group.some(
+        (candidate) =>
+          occupiedKeys.has(`${String(candidate._id)}|${candidate.date}|${candidate.startTime}`) ||
+          occupiedKeys.has(`${candidate.date}|${candidate.startTime}`),
+      );
+    const isActive = group.some((candidate) => candidate.isActive);
+    const isPast = isSlotInPast(slot.date, slot.startTime);
+    const available = isActive && !isBooked && !isPast;
+    result.push({
+      ...slot,
+      isActive,
+      isBooked,
+      available,
+      reason: available
+        ? null
+        : !isActive
+          ? "Slot is inactive."
+          : isBooked
+            ? "Slot is already booked."
+            : "Slot is in the past.",
+    });
   }
   return result;
 }
@@ -254,9 +286,6 @@ export async function getSlotAvailability(slotId: string) {
   });
   if (activeAppointment) {
     isBooked = true;
-  } else if (isBooked) {
-    await SlotModel.updateOne({ _id: slot._id, isBooked: true }, { $set: { isBooked: false } });
-    isBooked = false;
   }
 
   const isPast = isSlotInPast(slot.date, slot.startTime);

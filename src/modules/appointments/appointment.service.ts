@@ -118,6 +118,9 @@ export async function createAppointment(user: AuthUser, payload: CreateAppointme
   if (!doctor || doctor.verificationStatus !== "APPROVED") {
     throw new ApiError(404, "Doctor not available.");
   }
+  if (!doctor.consultationModes.includes(consultationMode)) {
+    throw new ApiError(400, "The doctor does not offer this consultation mode.");
+  }
 
   await releaseExpiredHolds();
 
@@ -132,15 +135,7 @@ export async function createAppointment(user: AuthUser, payload: CreateAppointme
     throw new ApiError(409, SLOT_UNAVAILABLE_MESSAGE);
   }
   if (slot.isBooked) {
-    const activeAppointment = await AppointmentModel.exists({
-      slotId: slot._id,
-      status: { $in: ACTIVE_APPOINTMENT_STATUSES },
-    });
-    if (activeAppointment) {
-      throw new ApiError(409, SLOT_UNAVAILABLE_MESSAGE);
-    }
-    // Release stale booked flag left behind without an active appointment.
-    await SlotModel.updateOne({ _id: slot._id, isBooked: true }, { $set: { isBooked: false } });
+    throw new ApiError(409, SLOT_UNAVAILABLE_MESSAGE);
   }
   if (isSlotInPast(slot.date, slot.startTime)) {
     throw new ApiError(409, SLOT_UNAVAILABLE_MESSAGE);
@@ -167,6 +162,10 @@ export async function createAppointment(user: AuthUser, payload: CreateAppointme
   const claimedSlot = await SlotModel.findOneAndUpdate(
     {
       _id: slot._id,
+      doctorId: doctor._id,
+      date: slot.date,
+      startTime: slot.startTime,
+      endTime: slot.endTime,
       isActive: true,
       isBooked: false,
       consultationMode,

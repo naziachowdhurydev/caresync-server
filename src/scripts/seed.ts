@@ -5,13 +5,43 @@ import { connectDatabase, disconnectDatabase } from "../config/db.js";
 import { env } from "../config/env.js";
 import { DepartmentDocument, DepartmentModel } from "../modules/departments/department.model.js";
 import { DoctorModel } from "../modules/doctors/doctor.model.js";
+import { ACTIVE_APPOINTMENT_STATUSES, AppointmentModel } from "../modules/appointments/appointment.model.js";
 import { SlotModel } from "../modules/slots/slot.model.js";
 import { UserModel } from "../modules/users/user.model.js";
-import { todayInDhaka } from "../utils/dateTime.js";
+import { todayInDhaka, toMinutes } from "../utils/dateTime.js";
 import { departmentSeeds, doctorSeeds } from "./catalog-seed-data.js";
+
+interface RawSeedSlot {
+  _id: Types.ObjectId;
+  doctorId: Types.ObjectId | string;
+  date: string;
+  startTime: string;
+  endTime: string;
+  consultationMode: "ONLINE" | "IN_PERSON";
+  isBooked: boolean;
+  isActive: boolean;
+  createdAt: Date | string;
+}
+
+interface RawSeedSlotCollection {
+  find(filter: Record<string, unknown>): { toArray(): Promise<RawSeedSlot[]> };
+  updateOne(
+    filter: Record<string, unknown>,
+    update: Record<string, unknown>,
+    options?: { upsert?: boolean },
+  ): Promise<{ upsertedCount: number; modifiedCount: number }>;
+}
+
+function rawSeedSlots(): RawSeedSlotCollection {
+  return SlotModel.collection as unknown as RawSeedSlotCollection;
+}
 
 function normalizeName(value: string) {
   return value.toLowerCase().replace(/&/g, "and").replace(/[^a-z0-9]/g, "");
+}
+
+function portraitUrl(gender: "MALE" | "FEMALE", index: number) {
+  return `https://randomuser.me/api/portraits/${gender === "FEMALE" ? "women" : "men"}/${index}.jpg`;
 }
 
 async function ensureAdmin() {
@@ -122,7 +152,6 @@ async function seedDoctors(
   let inserted = 0;
   let demoProfilesUpdated = 0;
   let skipped = 0;
-  const demoDoctorIds: Types.ObjectId[] = [];
 
   for (const seed of doctorSeeds) {
     const department = departmentsBySlug.get(seed.departmentSlug);
@@ -133,7 +162,7 @@ async function seedDoctors(
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, ".");
     const email = `${emailName}@caresync.demo`;
-    const image = `https://randomuser.me/api/portraits/${seed.gender === "FEMALE" ? "women" : "men"}/${seed.portraitIndex}.jpg`;
+    const image = portraitUrl(seed.gender, seed.portraitIndex);
     const demoUserId = `demo-catalog:${email}`;
     const existing = await DoctorModel.findOne({
       $or: [
@@ -146,17 +175,15 @@ async function seedDoctors(
     if (existing) {
       if (
         existing.email.toLowerCase() === email &&
-        existing.medicalLicenseNumber === seed.medicalLicenseNumber &&
         existing.email.endsWith("@caresync.demo")
       ) {
         if (existing.gender !== seed.gender || existing.image !== image) {
           const result = await DoctorModel.updateOne(
-            { _id: existing._id, email, medicalLicenseNumber: seed.medicalLicenseNumber },
+            { _id: existing._id, email },
             { $set: { gender: seed.gender, image } },
           );
           if (result.modifiedCount) demoProfilesUpdated += 1;
         }
-        demoDoctorIds.push(existing._id);
       }
       skipped += 1;
       continue;
@@ -192,19 +219,77 @@ async function seedDoctors(
     );
     if (result.upsertedCount === 1) inserted += 1;
     else skipped += 1;
-    const doctorId =
-      result.upsertedId ??
-      (await DoctorModel.findOne({ userId: demoUserId }).select("_id").lean())?._id;
-    if (doctorId) demoDoctorIds.push(doctorId);
   }
 
-  return { inserted, demoProfilesUpdated, skipped, demoDoctorIds };
+  return { inserted, demoProfilesUpdated, skipped };
 }
 
-async function seedDemoAvailability(doctorIds: Types.ObjectId[]) {
-  if (!doctorIds.length) return 0;
+async function migrateLegacyDemoGenders() {
+  const legacyPortraitGenders = new Map<string, "MALE" | "FEMALE">([
+    ["photo-1559839734-2b71ea197ec2", "FEMALE"],
+    ["photo-1612349317150-e413f6a5b16d", "MALE"],
+  ]);
+  const legacyDoctors = await DoctorModel.find({
+    email: /@caresync\.demo$/i,
+    gender: { $exists: false },
+    image: { $in: [...legacyPortraitGenders.keys()].map((id) => `https://images.unsplash.com/${id}?w=800&q=80&auto=format&fit=crop`) },
+  })
+    .select("_id email gender image")
+    .lean();
+  let updated = 0;
+
+  for (const doctor of legacyDoctors) {
+    const portraitId = [...legacyPortraitGenders.keys()].find((id) => doctor.image?.includes(id));
+    const gender = portraitId ? legacyPortraitGenders.get(portraitId) : undefined;
+    if (!gender || !doctor.image) continue;
+    const result = await DoctorModel.updateOne(
+      { _id: doctor._id, email: doctor.email, gender: { $exists: false }, image: doctor.image },
+      { $set: { gender } },
+    );
+    updated += result.modifiedCount;
+  }
+
+  return updated;
+}
+
+async function refreshLegacyDemoPortraits() {
+  const seededLicenses = doctorSeeds.map((seed) => seed.medicalLicenseNumber);
+  const legacyDoctors = await DoctorModel.find({
+    email: /@caresync\.demo$/i,
+    gender: { $in: ["MALE", "FEMALE"] },
+    medicalLicenseNumber: { $nin: seededLicenses },
+  })
+    .select("_id email gender image")
+    .sort({ _id: 1 })
+    .lean();
+  const nextIndex: Record<"MALE" | "FEMALE", number> = {
+    MALE: Math.max(...doctorSeeds.filter((seed) => seed.gender === "MALE").map((seed) => seed.portraitIndex)) + 1,
+    FEMALE: Math.max(...doctorSeeds.filter((seed) => seed.gender === "FEMALE").map((seed) => seed.portraitIndex)) + 1,
+  };
+  let updated = 0;
+
+  for (const doctor of legacyDoctors) {
+    if (doctor.gender !== "MALE" && doctor.gender !== "FEMALE") continue;
+    const index = nextIndex[doctor.gender];
+    if (index > 99) {
+      throw new Error(`No unused randomuser portrait index remains for ${doctor.gender.toLowerCase()} demo doctors.`);
+    }
+    nextIndex[doctor.gender] += 1;
+    const image = portraitUrl(doctor.gender, index);
+    if (doctor.image === image) continue;
+    const result = await DoctorModel.updateOne(
+      { _id: doctor._id, email: doctor.email, gender: doctor.gender },
+      { $set: { image } },
+    );
+    updated += result.modifiedCount;
+  }
+
+  return updated;
+}
+
+async function seedDemoAvailability() {
   const [year, month, day] = todayInDhaka().split("-").map(Number);
-  const dates = [1, 2, 3].map((offset) =>
+  const dates = [1, 2, 3, 4, 5, 6, 7].map((offset) =>
     new Date(Date.UTC(year, month - 1, day + offset)).toISOString().slice(0, 10),
   );
   const templates = [
@@ -214,16 +299,75 @@ async function seedDemoAvailability(doctorIds: Types.ObjectId[]) {
     { startTime: "15:00", endTime: "15:30", consultationMode: "ONLINE" as const },
   ];
   let inserted = 0;
+  let duplicateSlotsDeactivated = 0;
+  let overlappingSlotsSkipped = 0;
 
-  const doctors = await DoctorModel.find({ _id: { $in: doctorIds } })
+  const doctors = await DoctorModel.find({
+    email: /@caresync\.demo$/i,
+    verificationStatus: "APPROVED",
+  })
     .select("_id userId consultationModes consultationFee")
     .lean();
   for (const doctor of doctors) {
     for (const date of dates) {
+      const doctorIdFilter = { $in: [doctor._id, String(doctor._id)] };
+      const dateSlots = await rawSeedSlots()
+        .find({ doctorId: doctorIdFilter, date })
+        .toArray();
+
       for (const slot of templates.filter((item) => doctor.consultationModes.includes(item.consultationMode))) {
-        const result = await SlotModel.updateOne(
+        const exactSlots = dateSlots.filter(
+          (existing) =>
+            existing.startTime === slot.startTime &&
+            existing.endTime === slot.endTime &&
+            existing.consultationMode === slot.consultationMode,
+        );
+        const activeExactSlots = exactSlots.filter((existing) => existing.isActive);
+        const legacyStringSlots = activeExactSlots
+          .filter((existing) => typeof existing.doctorId === "string")
+          .sort(
+            (left, right) =>
+              new Date(left.createdAt).getTime() - new Date(right.createdAt).getTime(),
+          );
+        const oldestLegacyString = legacyStringSlots[0];
+
+        if (oldestLegacyString && !exactSlots.some((existing) => existing.isBooked)) {
+          const legacyCreatedAt = new Date(oldestLegacyString.createdAt).getTime();
+          const seedCreatedDuplicates = activeExactSlots.filter(
+            (existing) =>
+              typeof existing.doctorId !== "string" &&
+              new Date(existing.createdAt).getTime() > legacyCreatedAt,
+          );
+          for (const duplicate of seedCreatedDuplicates) {
+            const activeAppointment = await AppointmentModel.exists({
+              slotId: duplicate._id,
+              status: { $in: ACTIVE_APPOINTMENT_STATUSES },
+            });
+            if (activeAppointment) continue;
+            const result = await rawSeedSlots().updateOne(
+              { _id: duplicate._id, isActive: true, isBooked: false },
+              { $set: { isActive: false } },
+            );
+            duplicateSlotsDeactivated += result.modifiedCount;
+            if (result.modifiedCount) duplicate.isActive = false;
+          }
+        }
+
+        if (exactSlots.length) continue;
+        const candidateStart = toMinutes(slot.startTime);
+        const candidateEnd = toMinutes(slot.endTime);
+        const overlapsExisting = dateSlots.some((existing) => {
+          if (!existing.isActive) return false;
+          return candidateStart < toMinutes(existing.endTime) && candidateEnd > toMinutes(existing.startTime);
+        });
+        if (overlapsExisting) {
+          overlappingSlotsSkipped += 1;
+          continue;
+        }
+
+        const result = await rawSeedSlots().updateOne(
           {
-            doctorId: doctor._id,
+            doctorId: doctorIdFilter,
             date,
             startTime: slot.startTime,
             endTime: slot.endTime,
@@ -245,10 +389,23 @@ async function seedDemoAvailability(doctorIds: Types.ObjectId[]) {
           { upsert: true },
         );
         inserted += result.upsertedCount;
+        if (result.upsertedCount) {
+          dateSlots.push({
+            _id: new Types.ObjectId(),
+            doctorId: doctor._id,
+            date,
+            startTime: slot.startTime,
+            endTime: slot.endTime,
+            consultationMode: slot.consultationMode,
+            isBooked: false,
+            isActive: true,
+            createdAt: new Date(),
+          });
+        }
       }
     }
   }
-  return inserted;
+  return { inserted, duplicateSlotsDeactivated, overlappingSlotsSkipped };
 }
 
 async function run() {
@@ -258,9 +415,11 @@ async function run() {
     const departments = await seedDepartments();
     const normalizedReferences = await normalizeLegacyDepartmentReferences();
     const doctors = await seedDoctors(departments.bySlug);
-    const slotsAdded = await seedDemoAvailability(doctors.demoDoctorIds);
+    const legacyGendersUpdated = await migrateLegacyDemoGenders();
+    const legacyPortraitsUpdated = await refreshLegacyDemoPortraits();
+    const availability = await seedDemoAvailability();
     console.log(
-      `Catalog seed complete. Departments added: ${departments.inserted}; legacy department references normalized: ${normalizedReferences}; demo doctors inserted: ${doctors.inserted}; legacy demo profiles updated with gender and portrait: ${doctors.demoProfilesUpdated}; existing doctor profiles skipped: ${doctors.skipped}; demo appointment slots added: ${slotsAdded}.`,
+      `Catalog seed complete. Departments added: ${departments.inserted}; legacy department references normalized: ${normalizedReferences}; demo doctors inserted: ${doctors.inserted}; legacy genders migrated: ${legacyGendersUpdated}; demo portraits updated: ${doctors.demoProfilesUpdated + legacyPortraitsUpdated}; existing doctor profiles skipped: ${doctors.skipped}; demo appointment slots added: ${availability.inserted}; duplicate demo slots deactivated: ${availability.duplicateSlotsDeactivated}; overlapping demo slots skipped: ${availability.overlappingSlotsSkipped}.`,
     );
   } finally {
     await disconnectDatabase();

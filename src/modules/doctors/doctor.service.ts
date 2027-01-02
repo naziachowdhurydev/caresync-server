@@ -216,6 +216,40 @@ export async function getDoctorByUserId(userId: string) {
   return doctor;
 }
 
+export const DEFAULT_DOCTOR_NOTIFICATION_PREFERENCES = {
+  appointmentUpdates: true,
+  scheduleUpdates: true,
+  paymentUpdates: true,
+};
+
+export async function getMyNotificationPreferences(userId: string) {
+  const doctor = await DoctorModel.findOne({ userId }).select("notificationPreferences").lean();
+  if (!doctor) throw new ApiError(404, "Doctor profile not found.");
+  return { ...DEFAULT_DOCTOR_NOTIFICATION_PREFERENCES, ...doctor.notificationPreferences };
+}
+
+export async function updateMyNotificationPreferences(userId: string, input: unknown) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new ApiError(400, "Notification preferences must be an object.");
+  }
+  const body = input as Record<string, unknown>;
+  const allowed = new Set(["appointmentUpdates", "scheduleUpdates", "paymentUpdates"]);
+  const fields = Object.keys(body);
+  const unknown = fields.find((field) => !allowed.has(field));
+  if (unknown) throw new ApiError(400, `Field "${unknown}" is not allowed.`);
+  if (fields.length === 0 || fields.some((field) => typeof body[field] !== "boolean")) {
+    throw new ApiError(400, "Provide at least one boolean notification preference.");
+  }
+  const doctor = await DoctorModel.findOne({ userId }).select("_id").lean();
+  if (!doctor) throw new ApiError(404, "Doctor profile not found.");
+  const updates = Object.fromEntries(fields.map((field) => [`notificationPreferences.${field}`, body[field]]));
+  const updated = await DoctorModel.findByIdAndUpdate(doctor._id, { $set: updates }, { new: true })
+    .select("notificationPreferences")
+    .lean();
+  if (!updated) throw new ApiError(404, "Doctor profile not found.");
+  return { ...DEFAULT_DOCTOR_NOTIFICATION_PREFERENCES, ...updated.notificationPreferences };
+}
+
 export interface UpsertDoctorProfilePayload {
   name?: string;
   phone?: string;

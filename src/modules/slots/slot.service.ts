@@ -15,6 +15,7 @@ import { UserModel } from "../users/user.model.js";
 import { PlatformSettingsModel } from "../admin/platform-settings.model.js";
 import { SlotDocument, SlotModel } from "./slot.model.js";
 import { UnavailableDateModel } from "./unavailable-date.model.js";
+import { notifyOperator } from "../notifications/notification.service.js";
 
 interface SlotPayload {
   date: string;
@@ -57,6 +58,22 @@ function slotIdentityKey(slot: {
   consultationMode: string;
 }) {
   return `${slot.date}|${slot.startTime}|${slot.endTime}|${slot.consultationMode}`;
+}
+
+async function notifyScheduleChange(params: {
+  doctorUserId: string;
+  reference: string;
+  message: string;
+  dedupeKey: string;
+}) {
+  await notifyOperator({
+    doctorUserId: params.doctorUserId,
+    category: "SCHEDULE",
+    title: "Schedule updated",
+    message: params.message,
+    reference: params.reference,
+    dedupeKey: params.dedupeKey,
+  });
 }
 
 async function assertSlotPayload(payload: SlotPayload) {
@@ -212,11 +229,17 @@ export async function createSlot(userId: string, payload: SlotPayload) {
     if (!reactivated) {
       throw new ApiError(404, "Slot not found.");
     }
+    await notifyScheduleChange({
+      doctorUserId: userId,
+      reference: String(reactivated._id),
+      message: `${reactivated.date} ${reactivated.startTime} · Slot available`,
+      dedupeKey: `slot:${String(reactivated._id)}:reactivated:${reactivated.updatedAt.getTime()}`,
+    });
     return reactivated;
   }
 
   try {
-    return await SlotModel.create({
+    const created = await SlotModel.create({
       doctorId: doctor._id,
       doctorUserId: userId,
       date: payload.date,
@@ -225,6 +248,13 @@ export async function createSlot(userId: string, payload: SlotPayload) {
       consultationMode: payload.consultationMode,
       fee: payload.fee,
     });
+    await notifyScheduleChange({
+      doctorUserId: userId,
+      reference: String(created._id),
+      message: `${created.date} ${created.startTime} · Slot added`,
+      dedupeKey: `slot:${String(created._id)}:created`,
+    });
+    return created;
   } catch (error) {
     if ((error as { code?: number }).code === 11000) {
       throw new ApiError(409, "This slot overlaps with an existing availability slot.");
@@ -515,10 +545,23 @@ export async function createAdminSlot(doctorId: string, value: unknown) {
       { new: true, runValidators: true },
     );
     if (!reactivated) throw new ApiError(409, "This slot is no longer available.");
+    await notifyScheduleChange({
+      doctorUserId: doctor.userId,
+      reference: String(reactivated._id),
+      message: `${reactivated.date} ${reactivated.startTime} · Slot available`,
+      dedupeKey: `slot:${String(reactivated._id)}:reactivated:${reactivated.updatedAt.getTime()}`,
+    });
     return reactivated;
   }
   try {
-    return await SlotModel.create({ ...payload, doctorId: doctor._id, doctorUserId: doctor.userId });
+    const created = await SlotModel.create({ ...payload, doctorId: doctor._id, doctorUserId: doctor.userId });
+    await notifyScheduleChange({
+      doctorUserId: doctor.userId,
+      reference: String(created._id),
+      message: `${created.date} ${created.startTime} · Slot added`,
+      dedupeKey: `slot:${String(created._id)}:created`,
+    });
+    return created;
   } catch (error) {
     if ((error as { code?: number }).code === 11000) {
       throw new ApiError(409, "This slot already exists.");
@@ -578,6 +621,12 @@ export async function updateAdminSlot(slotId: string, value: unknown) {
     }
     throw error;
   }
+  await notifyScheduleChange({
+    doctorUserId: doctor.userId,
+    reference: String(slot._id),
+    message: `${slot.date} ${slot.startTime} · Slot edited`,
+    dedupeKey: `slot:${String(slot._id)}:updated:${slot.updatedAt.getTime()}`,
+  });
   return slot.toObject();
 }
 
@@ -598,6 +647,12 @@ export async function deleteAdminSlot(slotId: string) {
   }
   slot.isActive = false;
   await slot.save();
+  await notifyScheduleChange({
+    doctorUserId: slot.doctorUserId,
+    reference: String(slot._id),
+    message: `${slot.date} ${slot.startTime} · Slot deactivated`,
+    dedupeKey: `slot:${String(slot._id)}:deactivated:${slot.updatedAt.getTime()}`,
+  });
 }
 
 export async function updateSlot(userId: string, slotId: string, value: unknown) {
@@ -637,6 +692,12 @@ export async function updateSlot(userId: string, slotId: string, value: unknown)
     }
     throw error;
   }
+  await notifyScheduleChange({
+    doctorUserId: userId,
+    reference: String(slot._id),
+    message: `${slot.date} ${slot.startTime} · Slot edited`,
+    dedupeKey: `slot:${String(slot._id)}:updated:${slot.updatedAt.getTime()}`,
+  });
   return slot.toObject();
 }
 
@@ -656,6 +717,12 @@ export async function deleteSlot(userId: string, slotId: string) {
   });
   slot.isActive = false;
   await slot.save();
+  await notifyScheduleChange({
+    doctorUserId: userId,
+    reference: String(slot._id),
+    message: `${slot.date} ${slot.startTime} · Slot deactivated`,
+    dedupeKey: `slot:${String(slot._id)}:deactivated:${slot.updatedAt.getTime()}`,
+  });
   return slot.toObject();
 }
 
@@ -704,6 +771,12 @@ export async function createUnavailableDate(userId: string, value: unknown) {
     { ...doctorSlotMatch(doctor._id), date: body.date, isActive: true, isBooked: false },
     { $set: { isActive: false } },
   );
+  await notifyScheduleChange({
+    doctorUserId: doctor.userId,
+    reference: String(unavailableDate._id),
+    message: `${body.date} · Marked unavailable${typeof body.reason === "string" && body.reason.trim() ? ` (${body.reason.trim()})` : ""}`,
+    dedupeKey: `unavailable:${String(unavailableDate._id)}:${unavailableDate.updatedAt.getTime()}`,
+  });
   return unavailableDate.toObject();
 }
 
@@ -718,4 +791,10 @@ export async function deleteUnavailableDate(userId: string, unavailableDateId: s
   });
   if (bookedAppointment) throw new ApiError(409, "The date has an active appointment.");
   await date.deleteOne();
+  await notifyScheduleChange({
+    doctorUserId: userId,
+    reference: String(date._id),
+    message: `${date.date} · Unavailable date removed`,
+    dedupeKey: `unavailable:${String(date._id)}:removed:${Date.now()}`,
+  });
 }

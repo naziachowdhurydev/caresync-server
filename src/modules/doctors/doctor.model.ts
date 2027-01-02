@@ -22,6 +22,11 @@ export interface DoctorDocument {
   ratingCount: number;
   verificationStatus: "PENDING" | "APPROVED" | "REJECTED" | "SUSPENDED";
   isFeatured: boolean;
+  notificationPreferences?: {
+    appointmentUpdates: boolean;
+    scheduleUpdates: boolean;
+    paymentUpdates: boolean;
+  };
   createdAt: Date;
   updatedAt: Date;
 }
@@ -58,6 +63,11 @@ const doctorSchema = new Schema<DoctorDocument>(
       index: true,
     },
     isFeatured: { type: Boolean, default: false },
+    notificationPreferences: {
+      appointmentUpdates: { type: Boolean, default: true },
+      scheduleUpdates: { type: Boolean, default: true },
+      paymentUpdates: { type: Boolean, default: true },
+    },
   },
   { timestamps: true },
 );

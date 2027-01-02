@@ -15,6 +15,7 @@ import { SlotModel } from "../slots/slot.model.js";
 import { UnavailableDateModel } from "../slots/unavailable-date.model.js";
 import { PlatformSettingsModel } from "../admin/platform-settings.model.js";
 import { UserModel } from "../users/user.model.js";
+import { notifyOperator } from "../notifications/notification.service.js";
 import {
   ACTIVE_APPOINTMENT_STATUSES,
   AppointmentModel,
@@ -253,6 +254,14 @@ export async function createAppointment(user: AuthUser, payload: CreateAppointme
     throw error;
   }
 
+  await notifyOperator({
+    doctorUserId: appointment.doctorUserId,
+    category: "APPOINTMENT",
+    title: "New appointment request",
+    message: `${appointment.patientName} · ${appointment.appointmentDate} ${appointment.startTime}`,
+    reference: appointment.bookingReference,
+    dedupeKey: `appointment:${String(appointment._id)}:created`,
+  });
   return appointment.toObject();
 }
 
@@ -279,15 +288,16 @@ export async function listMyAppointments(userId: string) {
   return AppointmentModel.find({ patientId: userId }).sort({ createdAt: -1 }).lean();
 }
 
-export async function listDoctorAppointments(doctorUserId: string) {
+export async function listDoctorAppointments(
+  doctorUserId: string,
+  filters: { date?: string; status?: AppointmentStatus },
+) {
   await releaseExpiredHolds();
   return AppointmentModel.find({
     doctorUserId,
-    paymentStatus: "PAID",
-    status: { $in: ["PENDING", "CONFIRMED", "IN_PROGRESS", "COMPLETED", "CANCELLED"] },
-  })
-    .sort({ appointmentDate: 1, startTime: 1 })
-    .lean();
+    ...(filters.date ? { appointmentDate: filters.date } : {}),
+    ...(filters.status ? { status: filters.status } : {}),
+  }).sort({ appointmentDate: 1, startTime: 1 }).lean();
 }
 
 export async function listDoctorPatients(params: {
@@ -295,6 +305,7 @@ export async function listDoctorPatients(params: {
   page: number;
   limit: number;
   search?: string;
+  status?: AppointmentStatus;
 }) {
   const doctor = await DoctorModel.findOne({ userId: params.doctorUserId }).select("_id").lean();
   if (!doctor) throw new ApiError(404, "Doctor profile not found.");
@@ -308,6 +319,7 @@ export async function listDoctorPatients(params: {
     const expression = new RegExp(escaped, "i");
     filter.$or = [{ patientName: expression }, { patientEmail: expression }];
   }
+  if (params.status) filter.status = params.status;
 
   const [patientIds, data] = await Promise.all([
     AppointmentModel.distinct("patientId", filter),
@@ -335,7 +347,25 @@ export async function listDoctorPatients(params: {
           },
         },
       },
-      { $project: { name: 1, email: 1, latestAppointmentDate: 1, appointmentCount: 1, appointments: { $slice: ["$appointments", 10] } } },
+      {
+        $lookup: {
+          from: UserModel.collection.name,
+          localField: "_id",
+          foreignField: "_id",
+          as: "patientAccount",
+        },
+      },
+      { $unwind: { path: "$patientAccount", preserveNullAndEmptyArrays: true } },
+      {
+        $project: {
+          name: 1,
+          email: 1,
+          phone: "$patientAccount.phone",
+          latestAppointmentDate: 1,
+          appointmentCount: 1,
+          appointments: { $slice: ["$appointments", 10] },
+        },
+      },
       { $sort: { latestAppointmentDate: -1, name: 1 } },
       { $skip: (params.page - 1) * params.limit },
       { $limit: params.limit },
@@ -460,6 +490,14 @@ export async function updateAppointmentStatus(params: {
       { $set: { status: "CANCELLED", cancelledAt: new Date() } },
     );
     await releaseSlotIfUnused(appointment.slotId, appointment._id);
+    await notifyOperator({
+      doctorUserId: appointment.doctorUserId,
+      category: "APPOINTMENT",
+      title: "Appointment cancelled",
+      message: `${actor.role === "USER" ? "Patient cancelled" : "Appointment cancelled"} · ${appointment.appointmentDate} ${appointment.startTime}`,
+      reference: appointment.bookingReference,
+      dedupeKey: `appointment:${String(appointment._id)}:status:CANCELLED`,
+    });
     return appointment.toObject();
   }
 
@@ -487,6 +525,14 @@ export async function updateAppointmentStatus(params: {
 
   appointment.status = nextStatus;
   await appointment.save();
+  await notifyOperator({
+    doctorUserId: appointment.doctorUserId,
+    category: "APPOINTMENT",
+    title: "Appointment status updated",
+    message: `${appointment.patientName} · ${appointment.appointmentDate} ${appointment.startTime} · ${nextStatus}`,
+    reference: appointment.bookingReference,
+    dedupeKey: `appointment:${String(appointment._id)}:status:${nextStatus}`,
+  });
   return appointment.toObject();
 }
 

@@ -3,6 +3,8 @@ import { asyncHandler } from "../../utils/asyncHandler.js";
 import { sendResponse } from "../../utils/sendResponse.js";
 import { AuthenticatedRequest } from "../../types/index.js";
 import { ApiError } from "../../utils/ApiError.js";
+import { isValidDateString } from "../../utils/dateTime.js";
+import { AppointmentStatus } from "./appointment.model.js";
 import {
   createAppointment,
   getAppointmentById,
@@ -25,7 +27,17 @@ export const getMyAppointments = asyncHandler(async (req: AuthenticatedRequest, 
 });
 
 export const getDoctorQueue = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
-  const data = await listDoctorAppointments(req.user!.id);
+  const date = queryValue(req.query.date);
+  const status = queryValue(req.query.status);
+  const validStatuses: AppointmentStatus[] = ["PENDING_PAYMENT", "PENDING", "CONFIRMED", "IN_PROGRESS", "COMPLETED", "CANCELLED"];
+  if (date && !isValidDateString(date)) throw new ApiError(400, "Date must use YYYY-MM-DD.");
+  if (status && status !== "ALL" && !validStatuses.includes(status as AppointmentStatus)) {
+    throw new ApiError(400, "Invalid appointment status.");
+  }
+  const data = await listDoctorAppointments(req.user!.id, {
+    ...(date ? { date } : {}),
+    ...(status && status !== "ALL" ? { status: status as AppointmentStatus } : {}),
+  });
   sendResponse({ res, statusCode: 200, message: "Appointments retrieved successfully", data });
 });
 
@@ -33,11 +45,17 @@ export const getDoctorPatients = asyncHandler(async (req: AuthenticatedRequest, 
   const page = positiveInteger(req.query.page, 1, 1_000_000);
   const limit = positiveInteger(req.query.limit, 20, 100);
   const search = queryValue(req.query.search).slice(0, 100);
+  const status = queryValue(req.query.status);
+  const validStatuses: AppointmentStatus[] = ["PENDING_PAYMENT", "PENDING", "CONFIRMED", "IN_PROGRESS", "COMPLETED", "CANCELLED"];
+  if (status && status !== "ALL" && !validStatuses.includes(status as AppointmentStatus)) {
+    throw new ApiError(400, "Invalid appointment status.");
+  }
   const result = await listDoctorPatients({
     doctorUserId: req.user!.id,
     page,
     limit,
     ...(search ? { search } : {}),
+    ...(status && status !== "ALL" ? { status: status as AppointmentStatus } : {}),
   });
   sendResponse({
     res,

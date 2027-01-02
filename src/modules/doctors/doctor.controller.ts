@@ -6,10 +6,12 @@ import {
   DoctorQuery,
   getDoctorById,
   getDoctorByUserId,
+  getMyNotificationPreferences,
   listDoctors,
   listDoctorsByDepartment,
   listFeaturedDoctors,
   upsertMyDoctorProfile,
+  updateMyNotificationPreferences,
 } from "./doctor.service.js";
 import { AuthenticatedRequest } from "../../types/index.js";
 import { PlatformSettingsModel } from "../admin/platform-settings.model.js";
@@ -89,6 +91,16 @@ export const getMyDoctorFeeLimit = asyncHandler(async (_req: AuthenticatedReques
     message: "Consultation fee limit retrieved successfully",
     data: { maxConsultationFee: settings?.maxConsultationFee ?? 100000 },
   });
+});
+
+export const getMyNotificationPreferencesHandler = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const data = await getMyNotificationPreferences(req.user!.id);
+  sendResponse({ res, statusCode: 200, message: "Notification preferences retrieved successfully", data });
+});
+
+export const patchMyNotificationPreferencesHandler = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const data = await updateMyNotificationPreferences(req.user!.id, req.body);
+  sendResponse({ res, statusCode: 200, message: "Notification preferences updated successfully", data });
 });
 
 export const upsertMyDoctorProfileHandler = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {

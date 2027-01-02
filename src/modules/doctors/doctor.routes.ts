@@ -8,6 +8,8 @@ import {
   getFeaturedDoctors,
   getMyDoctorProfile,
   getMyDoctorFeeLimit,
+  getMyNotificationPreferencesHandler,
+  patchMyNotificationPreferencesHandler,
   upsertMyDoctorProfileHandler,
 } from "./doctor.controller.js";
 
@@ -19,4 +21,6 @@ doctorRouter.get("/department/:slug", getDoctorsByDepartment);
 doctorRouter.get("/me/profile", authenticate, authorize("OPERATOR"), getMyDoctorProfile);
 doctorRouter.put("/me/profile", authenticate, authorize("OPERATOR"), upsertMyDoctorProfileHandler);
 doctorRouter.get("/me/fee-limit", authenticate, authorize("OPERATOR"), getMyDoctorFeeLimit);
+doctorRouter.get("/me/notification-preferences", authenticate, authorize("OPERATOR"), getMyNotificationPreferencesHandler);
+doctorRouter.patch("/me/notification-preferences", authenticate, authorize("OPERATOR"), patchMyNotificationPreferencesHandler);
 doctorRouter.get("/:id", getDoctor);

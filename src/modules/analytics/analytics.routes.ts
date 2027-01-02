@@ -1,5 +1,5 @@
 import { Router } from "express";
-import mongoose from "mongoose";
+import mongoose, { Types } from "mongoose";
 import { authenticate } from "../../middleware/authenticate.js";
 import { authorize } from "../../middleware/authorize.js";
 import { requireVerifiedOperator } from "../../middleware/requireVerifiedOperator.js";
@@ -11,7 +11,8 @@ import { DoctorModel } from "../doctors/doctor.model.js";
 import { ApiError } from "../../utils/ApiError.js";
 import { PaymentModel } from "../payments/payment.model.js";
 import { ReviewModel } from "../reviews/review.model.js";
-import { todayInDhaka } from "../../utils/dateTime.js";
+import { isValidDateString, todayInDhaka } from "../../utils/dateTime.js";
+import { OperatorNotificationModel } from "../notifications/notification.model.js";
 
 export const analyticsRouter = Router();
 
@@ -108,7 +109,21 @@ async function getVerifiedEarnings(doctorId: mongoose.Types.ObjectId) {
   };
 }
 
-async function getRecentTransactions(doctorId: mongoose.Types.ObjectId) {
+interface TransactionFilters {
+  from?: string;
+  to?: string;
+  status?: "PENDING" | "PAID" | "FAILED" | "CANCELLED" | "REFUNDED";
+}
+
+async function getRecentTransactions(doctorId: mongoose.Types.ObjectId, filters: TransactionFilters = {}) {
+  const transactionMatch: Record<string, unknown> = {};
+  if (filters.status) transactionMatch.status = filters.status;
+  if (filters.from || filters.to) {
+    transactionMatch.paymentDateDhaka = {
+      ...(filters.from ? { $gte: filters.from } : {}),
+      ...(filters.to ? { $lte: filters.to } : {}),
+    };
+  }
   return PaymentModel.aggregate([
     { $match: { doctorId } },
     {
@@ -128,6 +143,14 @@ async function getRecentTransactions(doctorId: mongoose.Types.ObjectId) {
       },
     },
     { $set: { paymentDate: { $ifNull: ["$paidAt", "$createdAt"] } } },
+    {
+      $set: {
+        paymentDateDhaka: {
+          $dateToString: { format: "%Y-%m-%d", date: "$paymentDate", timezone: "Asia/Dhaka" },
+        },
+      },
+    },
+    ...(Object.keys(transactionMatch).length ? [{ $match: transactionMatch }] : []),
     { $sort: { paymentDate: -1 } },
     { $limit: 100 },
     {
@@ -242,11 +265,25 @@ analyticsRouter.get(
 analyticsRouter.get(
   "/operator/earnings",
   asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const from = typeof req.query.from === "string" ? req.query.from : "";
+    const to = typeof req.query.to === "string" ? req.query.to : "";
+    const status = typeof req.query.status === "string" ? req.query.status : "";
+    if (from && !isValidDateString(from)) throw new ApiError(400, "Start date must use YYYY-MM-DD.");
+    if (to && !isValidDateString(to)) throw new ApiError(400, "End date must use YYYY-MM-DD.");
+    if (from && to && from > to) throw new ApiError(400, "Start date must not be after end date.");
+    const allowedStatuses = ["PENDING", "PAID", "FAILED", "CANCELLED", "REFUNDED"];
+    if (status && status !== "ALL" && !allowedStatuses.includes(status)) {
+      throw new ApiError(400, "Invalid payment status.");
+    }
     const doctor = await getDoctor(req.user!.id);
     const doctorId = new mongoose.Types.ObjectId(String(doctor._id));
     const [summary, transactions] = await Promise.all([
       getVerifiedEarnings(doctorId),
-      getRecentTransactions(doctorId),
+      getRecentTransactions(doctorId, {
+        ...(from ? { from } : {}),
+        ...(to ? { to } : {}),
+        ...(status && status !== "ALL" ? { status: status as TransactionFilters["status"] } : {}),
+      }),
     ]);
     sendResponse({
       res,
@@ -260,20 +297,38 @@ analyticsRouter.get(
 analyticsRouter.get(
   "/operator/reviews",
   asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const sort = typeof req.query.sort === "string" ? req.query.sort : "newest";
+    if (!["newest", "rating-high", "rating-low"].includes(sort)) {
+      throw new ApiError(400, "Invalid review sort option.");
+    }
     const doctor = await getDoctor(req.user!.id);
     const doctorId = new mongoose.Types.ObjectId(String(doctor._id));
+    const sortOrder: Record<string, 1 | -1> = { createdAt: -1 };
+    if (sort === "rating-high") sortOrder.rating = -1;
+    if (sort === "rating-low") sortOrder.rating = 1;
     const [reviews, stats] = await Promise.all([
-      ReviewModel.find({ doctorId, isHidden: { $ne: true } }).sort({ createdAt: -1 }).limit(100).lean(),
+      ReviewModel.find({ doctorId, isHidden: { $ne: true } }).sort(sortOrder).limit(100).lean(),
       ReviewModel.aggregate([
         { $match: { doctorId, isHidden: { $ne: true } } },
         { $group: { _id: null, averageRating: { $avg: "$rating" }, reviewCount: { $sum: 1 } } },
       ]),
     ]);
+    const ratingDistribution = await ReviewModel.aggregate([
+      { $match: { doctorId, isHidden: { $ne: true } } },
+      { $group: { _id: "$rating", count: { $sum: 1 } } },
+      { $sort: { _id: -1 } },
+      { $project: { _id: 0, rating: "$_id", count: 1 } },
+    ]);
     sendResponse({
       res,
       statusCode: 200,
       message: "Doctor reviews retrieved successfully",
-      data: { reviews, averageRating: stats[0]?.averageRating ?? 0, reviewCount: stats[0]?.reviewCount ?? 0 },
+      data: {
+        reviews,
+        averageRating: stats[0]?.averageRating ?? 0,
+        reviewCount: stats[0]?.reviewCount ?? 0,
+        ratingDistribution,
+      },
     });
   }),
 );
@@ -281,35 +336,49 @@ analyticsRouter.get(
 analyticsRouter.get(
   "/operator/notifications",
   asyncHandler(async (req: AuthenticatedRequest, res) => {
-    const doctor = await getDoctor(req.user!.id);
-    const doctorId = new mongoose.Types.ObjectId(String(doctor._id));
-    const [appointments, payments] = await Promise.all([
-      AppointmentModel.find({ doctorId }).sort({ updatedAt: -1 }).limit(30).lean(),
-      PaymentModel.find({ doctorId, status: { $in: ["PAID", "FAILED", "CANCELLED", "REFUNDED"] } })
-        .sort({ updatedAt: -1 })
-        .limit(30)
-        .lean(),
+    const [items, unreadCount] = await Promise.all([
+      OperatorNotificationModel.find({ doctorUserId: req.user!.id }).sort({ createdAt: -1 }).limit(100).lean(),
+      OperatorNotificationModel.countDocuments({ doctorUserId: req.user!.id, readAt: { $exists: false } }),
     ]);
-    const items = [
-      ...appointments.map((appointment) => ({
-        id: `appointment:${String(appointment._id)}`,
-        type: "APPOINTMENT" as const,
-        title: appointment.status === "CANCELLED" ? "Appointment cancelled" : "Appointment updated",
-        message: `${appointment.patientName} · ${appointment.appointmentDate} ${appointment.startTime} · ${appointment.status}`,
-        reference: appointment.bookingReference ?? String(appointment._id),
-        createdAt: appointment.updatedAt,
-      })),
-      ...payments.map((payment) => ({
-        id: `payment:${String(payment._id)}`,
-        type: "PAYMENT" as const,
-        title: `Payment ${payment.status.toLowerCase()}`,
-        message: `${payment.transactionId} · BDT ${payment.amount}`,
-        reference: payment.transactionId,
-        createdAt: payment.updatedAt,
-      })),
-    ]
-      .sort((left, right) => new Date(right.createdAt).getTime() - new Date(left.createdAt).getTime())
-      .slice(0, 40);
-    sendResponse({ res, statusCode: 200, message: "Doctor notifications retrieved successfully", data: items });
+    sendResponse({
+      res,
+      statusCode: 200,
+      message: "Doctor notifications retrieved successfully",
+      data: { items, unreadCount },
+    });
+  }),
+);
+
+analyticsRouter.patch(
+  "/operator/notifications/read-all",
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const result = await OperatorNotificationModel.updateMany(
+      { doctorUserId: req.user!.id, readAt: { $exists: false } },
+      { $set: { readAt: new Date() } },
+    );
+    sendResponse({
+      res,
+      statusCode: 200,
+      message: "Notifications marked as read",
+      data: { updatedCount: result.modifiedCount },
+    });
+  }),
+);
+
+analyticsRouter.patch(
+  "/operator/notifications/:id/read",
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    if (!Types.ObjectId.isValid(req.params.id)) throw new ApiError(404, "Notification not found.");
+    const notification = await OperatorNotificationModel.findOneAndUpdate(
+      { _id: req.params.id, doctorUserId: req.user!.id, readAt: { $exists: false } },
+      { $set: { readAt: new Date() } },
+      { new: true },
+    );
+    const data = notification ?? await OperatorNotificationModel.findOne({
+      _id: req.params.id,
+      doctorUserId: req.user!.id,
+    }).lean();
+    if (!data) throw new ApiError(404, "Notification not found.");
+    sendResponse({ res, statusCode: 200, message: "Notification marked as read", data });
   }),
 );

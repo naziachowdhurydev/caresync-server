@@ -6,6 +6,7 @@ import { ApiError } from "../../utils/ApiError.js";
 import { AppointmentModel } from "../appointments/appointment.model.js";
 import { releaseExpiredHolds } from "../appointments/appointment.service.js";
 import { SlotModel } from "../slots/slot.model.js";
+import { notifyOperator } from "../notifications/notification.service.js";
 import { PaymentDocument, PaymentModel } from "./payment.model.js";
 import {
   makeTransactionId,
@@ -374,6 +375,17 @@ export async function markPaymentPaid(
     );
   }
 
+  if (updatedPayment) {
+    await notifyOperator({
+      doctorUserId: updatedAppointment.doctorUserId,
+      category: "PAYMENT",
+      title: "Appointment payment verified",
+      message: `${updatedAppointment.bookingReference ?? updatedAppointment.doctorName} · BDT ${paidPayment.amount}`,
+      reference: paidPayment.transactionId,
+      dedupeKey: `payment:${String(paidPayment._id)}:PAID`,
+    });
+  }
+
   return { payment: paidPayment, appointment: updatedAppointment };
 }
 
@@ -629,7 +641,22 @@ export async function markPaymentFailedOrCancelled(
     { $set: update },
     { new: true },
   );
-  if (updated) return updated;
+  if (updated) {
+    const appointment = await AppointmentModel.findById(updated.appointmentId)
+      .select("doctorUserId bookingReference doctorName")
+      .lean();
+    if (appointment) {
+      await notifyOperator({
+        doctorUserId: appointment.doctorUserId,
+        category: "PAYMENT",
+        title: `Appointment payment ${status.toLowerCase()}`,
+        message: `${appointment.bookingReference ?? appointment.doctorName} · BDT ${updated.amount}`,
+        reference: updated.transactionId,
+        dedupeKey: `payment:${String(updated._id)}:${status}`,
+      });
+    }
+    return updated;
+  }
   return PaymentModel.findOne({ transactionId });
 }
 

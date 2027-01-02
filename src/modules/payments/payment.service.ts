@@ -8,7 +8,6 @@ import { releaseExpiredHolds } from "../appointments/appointment.service.js";
 import { SlotModel } from "../slots/slot.model.js";
 import { PaymentDocument, PaymentModel } from "./payment.model.js";
 import {
-  calculatePaymentAmounts,
   makeTransactionId,
   sanitizeGatewayDetailsForLog,
 } from "./payment.utils.js";
@@ -425,8 +424,8 @@ export async function initiatePayment(user: AuthUser, rawAppointmentId: unknown)
   assertPaymentRedirectConfigured();
   const callbackBaseUrl = getPaymentCallbackBaseUrl();
 
-  const amounts = calculatePaymentAmounts(Number(appointment.totalAmount));
-  if (!Number.isFinite(amounts.totalAmount) || amounts.totalAmount < 0) {
+  const payableAmount = Number(appointment.totalAmount);
+  if (!Number.isFinite(payableAmount) || payableAmount < 0) {
     throw new ApiError(400, "The appointment has an invalid payable amount.");
   }
 
@@ -443,7 +442,7 @@ export async function initiatePayment(user: AuthUser, rawAppointmentId: unknown)
         patientId: appointment.patientId,
         doctorId: appointment.doctorId,
         transactionId: makeTransactionId(),
-        amount: amounts.totalAmount,
+        amount: payableAmount,
         currency: "BDT",
         status: "PENDING",
         validationStatus: "PENDING",
@@ -465,7 +464,7 @@ export async function initiatePayment(user: AuthUser, rawAppointmentId: unknown)
   }
 
   if (payment.gatewayUrl) {
-    if (payment.amount !== amounts.totalAmount) {
+    if (payment.amount !== payableAmount) {
       throw new ApiError(409, "The appointment amount changed. Please contact support before paying.");
     }
     return {
@@ -481,9 +480,8 @@ export async function initiatePayment(user: AuthUser, rawAppointmentId: unknown)
     };
   }
 
-  if (payment.amount !== amounts.totalAmount) {
-    payment.amount = amounts.totalAmount;
-    await payment.save();
+  if (payment.amount !== payableAmount) {
+    throw new ApiError(409, "The appointment amount does not match its pending payment. Please contact support.");
   }
 
   const claimTime = new Date();
@@ -525,7 +523,7 @@ export async function initiatePayment(user: AuthUser, rawAppointmentId: unknown)
   let gatewayJson: unknown;
   try {
     gatewayJson = await gateway.init({
-      total_amount: amounts.totalAmount.toFixed(2),
+      total_amount: payableAmount.toFixed(2),
       currency: payment.currency,
       tran_id: payment.transactionId,
       success_url: `${callbackBaseUrl}/api/payments/success`,

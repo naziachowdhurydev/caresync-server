@@ -43,6 +43,7 @@ export interface AppointmentDocument {
   paymentReference?: string;
   paymentId?: Types.ObjectId;
   paymentExpiresAt?: Date;
+  cancellationReason?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -81,6 +82,7 @@ const appointmentSchema = new Schema<AppointmentDocument>(
     paymentReference: { type: String },
     paymentId: { type: Schema.Types.ObjectId, ref: "Payment" },
     paymentExpiresAt: { type: Date },
+    cancellationReason: { type: String, maxlength: 500 },
   },
   { timestamps: true },
 );

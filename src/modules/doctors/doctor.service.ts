@@ -7,6 +7,10 @@ import { isSlotInPast, todayInDhaka } from "../../utils/dateTime.js";
 
 export type DoctorGender = "MALE" | "FEMALE" | "OTHER";
 
+export function isSyntheticDoctorUserId(userId: string): boolean {
+  return userId.startsWith("admin-") || userId.startsWith("demo-catalog:");
+}
+
 export interface DoctorQuery {
   search?: string;
   department?: string;

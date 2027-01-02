@@ -123,6 +123,7 @@ export function createApp(auth: AuthInstance): Application {
   app.use("/api/auth", passwordComplexityGuard);
   app.all("/api/auth/*", toNodeHandler(auth));
 
+  app.use("/api/admin/doctors/image", express.json({ limit: "8mb" }));
   app.use(express.json());
   app.use(express.urlencoded({ extended: true }));
 

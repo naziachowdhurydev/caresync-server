@@ -99,7 +99,6 @@ export async function listAllDepartments() {
   const [departments, counts] = await Promise.all([
     DepartmentModel.find().sort({ name: 1 }).lean(),
     DoctorModel.aggregate<{ _id: Types.ObjectId; count: number }>([
-      { $match: { verificationStatus: "APPROVED" } },
       { $group: { _id: "$departmentId", count: { $sum: 1 } } },
     ]),
   ]);
@@ -124,6 +123,8 @@ export async function createDepartment(value: unknown) {
 export async function updateDepartment(id: string, value: unknown) {
   if (!Types.ObjectId.isValid(id)) throw new ApiError(400, "Invalid department ID.");
   const payload = readDepartmentPayload(value, true);
+  const current = await DepartmentModel.findById(id).select("name").lean();
+  if (!current) throw new ApiError(404, "Department not found.");
   const duplicate = await DepartmentModel.findOne({
     _id: { $ne: id },
     $or: [
@@ -140,6 +141,12 @@ export async function updateDepartment(id: string, value: unknown) {
     { new: true, runValidators: true },
   );
   if (!updated) throw new ApiError(404, "Department not found.");
+  if (payload.name && payload.name !== current.name) {
+    await DoctorModel.updateMany(
+      { departmentId: updated._id },
+      { $set: { departmentName: payload.name } },
+    );
+  }
   return updated;
 }
 

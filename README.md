@@ -148,7 +148,7 @@ The Vercel Express adapter uses `src/index.ts`, which exports the Express applic
    SSLCOMMERZ_IS_LIVE=false
    ```
 
-   Add `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` only if enabling Google sign-in. `GEMINI_API_KEY` and `IMGBB_API_KEY` are optional until those features are used. Do not set `PORT` or put backend secrets in the client project.
+   Add `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` only if enabling Google sign-in. `GEMINI_API_KEY` is optional until AI features are used. Set the server-only `IMGBB_API_KEY` to enable doctor profile image uploads from the admin dashboard. Do not set `PORT` or put backend secrets in the client project.
 4. Vercel builds do not need MongoDB or SSLCommerz credentials. API requests require the runtime variables; after adding them, redeploy from the backend project's **Deployments** page or run `vercel deploy --prod` from this folder.
 5. Verify the actual deployment at `/health` and `/api/health`. Both routes are served through the Express function.
 

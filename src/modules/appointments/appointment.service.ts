@@ -4,6 +4,7 @@ import { AuthUser } from "../../types/index.js";
 import { ApiError } from "../../utils/ApiError.js";
 import { isSlotInPast } from "../../utils/dateTime.js";
 import { DoctorModel } from "../doctors/doctor.model.js";
+import { isSyntheticDoctorUserId } from "../doctors/doctor.service.js";
 import { PaymentModel } from "../payments/payment.model.js";
 import {
   calculatePaymentAmounts,
@@ -11,6 +12,8 @@ import {
   makeTransactionId,
 } from "../payments/payment.utils.js";
 import { SlotModel } from "../slots/slot.model.js";
+import { PlatformSettingsModel } from "../admin/platform-settings.model.js";
+import { UserModel } from "../users/user.model.js";
 import {
   ACTIVE_APPOINTMENT_STATUSES,
   AppointmentModel,
@@ -118,6 +121,12 @@ export async function createAppointment(user: AuthUser, payload: CreateAppointme
   if (!doctor || doctor.verificationStatus !== "APPROVED") {
     throw new ApiError(404, "Doctor not available.");
   }
+  if (!isSyntheticDoctorUserId(doctor.userId)) {
+    const doctorAccount = await UserModel.findById(doctor.userId).select("status").lean();
+    if (!doctorAccount || doctorAccount.status !== "ACTIVE") {
+      throw new ApiError(404, "Doctor not available.");
+    }
+  }
   if (!doctor.consultationModes.includes(consultationMode)) {
     throw new ApiError(400, "The doctor does not offer this consultation mode.");
   }
@@ -154,7 +163,8 @@ export async function createAppointment(user: AuthUser, payload: CreateAppointme
     throw new ApiError(409, SLOT_UNAVAILABLE_MESSAGE);
   }
 
-  const amounts = calculatePaymentAmounts(slot.fee);
+  const platformSettings = await PlatformSettingsModel.findOne({ key: "platform" }).select("serviceFee").lean();
+  const amounts = calculatePaymentAmounts(slot.fee, platformSettings?.serviceFee ?? 0);
   if (!Number.isFinite(amounts.totalAmount)) {
     throw new ApiError(400, "Invalid consultation fee.");
   }
@@ -335,8 +345,9 @@ export async function updateAppointmentStatus(params: {
   appointmentId: string;
   actor: AuthUser;
   status: string;
+  cancellationReason?: string;
 }) {
-  const { appointmentId, actor, status } = params;
+  const { appointmentId, actor, status, cancellationReason } = params;
   if (!Types.ObjectId.isValid(appointmentId)) {
     throw new ApiError(404, "Appointment not found.");
   }
@@ -365,6 +376,7 @@ export async function updateAppointmentStatus(params: {
       throw new ApiError(409, "Appointment cannot be cancelled in its current state.");
     }
     appointment.status = "CANCELLED";
+    if (cancellationReason) appointment.cancellationReason = cancellationReason;
     if (appointment.paymentStatus === "PENDING") {
       appointment.paymentStatus = "CANCELLED";
     }
@@ -402,4 +414,120 @@ export async function updateAppointmentStatus(params: {
   appointment.status = nextStatus;
   await appointment.save();
   return appointment.toObject();
+}
+
+export async function updateAdminAppointment(params: {
+  appointmentId: string;
+  actor: AuthUser;
+  slotId?: string;
+  status?: string;
+  reason?: string;
+}) {
+  const { appointmentId, actor, slotId, status } = params;
+  const reason = params.reason?.trim();
+  if (!Types.ObjectId.isValid(appointmentId)) throw new ApiError(400, "Invalid appointment ID.");
+  if (status === "CANCELLED" && (!reason || reason.length > 500)) {
+    throw new ApiError(400, "A cancellation reason of at most 500 characters is required.");
+  }
+  if (reason && reason.length > 500) throw new ApiError(400, "Reason must be 500 characters or less.");
+  if (status && slotId) throw new ApiError(400, "Update appointment status and schedule separately.");
+  if (!status && !slotId) throw new ApiError(400, "An appointment status or new slot is required.");
+
+  await releaseExpiredHolds();
+  const appointment = await AppointmentModel.findById(appointmentId);
+  if (!appointment) throw new ApiError(404, "Appointment not found.");
+
+  if (status) {
+    return updateAppointmentStatus({
+      appointmentId,
+      actor,
+      status,
+      ...(reason ? { cancellationReason: reason } : {}),
+    });
+  }
+
+  if (
+    appointment.paymentStatus !== "PAID" ||
+    !["PENDING", "CONFIRMED"].includes(appointment.status)
+  ) {
+    throw new ApiError(409, "Only paid pending or confirmed appointments can be rescheduled.");
+  }
+  if (typeof slotId !== "string" || !Types.ObjectId.isValid(slotId)) {
+    throw new ApiError(400, "Invalid slot ID.");
+  }
+  if (String(appointment.slotId) === slotId) return appointment.toObject();
+
+  const [doctor, slot] = await Promise.all([
+    DoctorModel.findById(appointment.doctorId).lean(),
+    SlotModel.findById(slotId).lean(),
+  ]);
+  if (!doctor || doctor.verificationStatus !== "APPROVED") {
+    throw new ApiError(409, "The assigned doctor is not currently available.");
+  }
+  if (!isSyntheticDoctorUserId(doctor.userId)) {
+    const doctorAccount = await UserModel.findById(doctor.userId).select("status").lean();
+    if (!doctorAccount || doctorAccount.status !== "ACTIVE") {
+      throw new ApiError(409, "The assigned doctor is not currently available.");
+    }
+  }
+  if (
+    !slot ||
+    String(slot.doctorId) !== String(appointment.doctorId) ||
+    !slot.isActive ||
+    slot.isBooked ||
+    isSlotInPast(slot.date, slot.startTime) ||
+    !doctor.consultationModes.includes(slot.consultationMode)
+  ) {
+    throw new ApiError(409, SLOT_UNAVAILABLE_MESSAGE);
+  }
+  const occupied = await AppointmentModel.exists({
+    _id: { $ne: appointment._id },
+    doctorId: appointment.doctorId,
+    appointmentDate: slot.date,
+    startTime: slot.startTime,
+    status: { $in: ACTIVE_APPOINTMENT_STATUSES },
+  });
+  if (occupied) throw new ApiError(409, SLOT_UNAVAILABLE_MESSAGE);
+
+  const claimedSlot = await SlotModel.findOneAndUpdate(
+    { _id: slot._id, doctorId: appointment.doctorId, isActive: true, isBooked: false },
+    { $set: { isBooked: true } },
+    { new: true },
+  );
+  if (!claimedSlot) throw new ApiError(409, SLOT_UNAVAILABLE_MESSAGE);
+
+  const originalSlotId = appointment.slotId;
+  let updated;
+  try {
+    updated = await AppointmentModel.findOneAndUpdate(
+      {
+        _id: appointment._id,
+        slotId: originalSlotId,
+        status: { $in: ["PENDING", "CONFIRMED"] },
+        paymentStatus: "PAID",
+      },
+      {
+        $set: {
+          slotId: claimedSlot._id,
+          appointmentDate: claimedSlot.date,
+          startTime: claimedSlot.startTime,
+          endTime: claimedSlot.endTime,
+          consultationMode: claimedSlot.consultationMode,
+        },
+      },
+      { new: true, runValidators: true },
+    );
+  } catch (error) {
+    await releaseSlotIfUnused(claimedSlot._id);
+    if ((error as { code?: number }).code === 11000) {
+      throw new ApiError(409, SLOT_UNAVAILABLE_MESSAGE);
+    }
+    throw error;
+  }
+  if (!updated) {
+    await releaseSlotIfUnused(claimedSlot._id);
+    throw new ApiError(409, "The appointment changed while it was being rescheduled. Refresh and try again.");
+  }
+  await releaseSlotIfUnused(originalSlotId, appointment._id);
+  return updated.toObject();
 }

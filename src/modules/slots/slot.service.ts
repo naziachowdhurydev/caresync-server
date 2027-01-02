@@ -10,6 +10,8 @@ import {
 import { releaseExpiredHolds } from "../appointments/appointment.service.js";
 import { ACTIVE_APPOINTMENT_STATUSES, AppointmentModel } from "../appointments/appointment.model.js";
 import { DoctorModel } from "../doctors/doctor.model.js";
+import { isSyntheticDoctorUserId } from "../doctors/doctor.service.js";
+import { UserModel } from "../users/user.model.js";
 import { SlotDocument, SlotModel } from "./slot.model.js";
 
 interface SlotPayload {
@@ -73,6 +75,20 @@ function assertSlotPayload(payload: SlotPayload) {
   }
   if (isSlotInPast(payload.date, payload.startTime)) {
     throw new ApiError(400, "Slots cannot be scheduled in the past.");
+  }
+}
+
+async function assertSchedulableDoctor(doctor: {
+  userId: string;
+  verificationStatus: string;
+}) {
+  if (doctor.verificationStatus !== "APPROVED") {
+    throw new ApiError(409, "Availability can only be created for approved doctors.");
+  }
+  if (isSyntheticDoctorUserId(doctor.userId)) return;
+  const user = await UserModel.findById(doctor.userId).select("status").lean();
+  if (!user || user.status !== "ACTIVE") {
+    throw new ApiError(409, "Availability can only be created for active doctor accounts.");
   }
 }
 
@@ -314,6 +330,210 @@ export async function getSlotAvailability(slotId: string) {
 export async function listMySlots(userId: string) {
   await releaseExpiredHolds();
   return SlotModel.find({ doctorUserId: userId }).sort({ date: 1, startTime: 1 }).lean();
+}
+
+function readAdminSlotPayload(value: unknown, partial: boolean): Partial<SlotPayload> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    throw new ApiError(400, "A slot object is required.");
+  }
+  const body = value as Record<string, unknown>;
+  const unknown = Object.keys(body).find(
+    (key) => !["date", "startTime", "endTime", "consultationMode", "fee"].includes(key),
+  );
+  if (unknown) throw new ApiError(400, `Field "${unknown}" is not allowed.`);
+
+  const result: Partial<SlotPayload> = {};
+  for (const key of ["date", "startTime", "endTime"] as const) {
+    const field = body[key];
+    if (field === undefined && partial) continue;
+    if (typeof field !== "string") throw new ApiError(400, `${key} is required.`);
+    result[key] = field;
+  }
+  if (body.consultationMode !== undefined || !partial) {
+    if (body.consultationMode !== "ONLINE" && body.consultationMode !== "IN_PERSON") {
+      throw new ApiError(400, "Consultation mode must be ONLINE or IN_PERSON.");
+    }
+    result.consultationMode = body.consultationMode;
+  }
+  if (body.fee !== undefined || !partial) {
+    if (typeof body.fee !== "number" || !Number.isFinite(body.fee) || body.fee < 0) {
+      throw new ApiError(400, "A valid consultation fee is required.");
+    }
+    result.fee = body.fee;
+  }
+  if (partial && Object.keys(result).length === 0) {
+    throw new ApiError(400, "No slot fields were provided.");
+  }
+  return result;
+}
+
+export async function listAdminSlots(doctorId: string, date?: string) {
+  if (!Types.ObjectId.isValid(doctorId)) throw new ApiError(400, "Invalid doctor ID.");
+  if (date !== undefined && !isValidDateString(date)) {
+    throw new ApiError(400, "A valid date (YYYY-MM-DD) is required.");
+  }
+  const doctor = await DoctorModel.findById(doctorId).select("_id").lean();
+  if (!doctor) throw new ApiError(404, "Doctor not found.");
+
+  await releaseExpiredHolds();
+  const filter: Record<string, unknown> = { ...doctorSlotMatch(doctor._id) };
+  if (date) filter.date = date;
+  const slots = await rawSlots().find(filter).sort({ date: 1, startTime: 1 }).toArray();
+  const appointments = await AppointmentModel.find({
+    doctorId: doctor._id,
+    status: { $in: ACTIVE_APPOINTMENT_STATUSES },
+  })
+    .select("slotId appointmentDate startTime")
+    .lean();
+  const appointmentKeys = new Set(
+    appointments.flatMap((appointment) => [
+      String(appointment.slotId),
+      `${appointment.appointmentDate}|${appointment.startTime}`,
+    ]),
+  );
+  return slots.map((slot) => {
+    const booked =
+      slot.isBooked ||
+      appointmentKeys.has(String(slot._id)) ||
+      appointmentKeys.has(`${slot.date}|${slot.startTime}`);
+    const available = slot.isActive && !booked && !isSlotInPast(slot.date, slot.startTime);
+    return {
+      ...slot,
+      isBooked: booked,
+      available,
+      reason: available
+        ? null
+        : !slot.isActive
+          ? "Slot is inactive."
+          : booked
+            ? "Slot is already booked."
+            : "Slot is in the past.",
+    };
+  });
+}
+
+export async function createAdminSlot(doctorId: string, value: unknown) {
+  if (!Types.ObjectId.isValid(doctorId)) throw new ApiError(400, "Invalid doctor ID.");
+  const payload = readAdminSlotPayload(value, false) as SlotPayload;
+  assertSlotPayload(payload);
+  const doctor = await DoctorModel.findById(doctorId);
+  if (!doctor) throw new ApiError(404, "Doctor not found.");
+  await assertSchedulableDoctor(doctor);
+  if (!doctor.consultationModes.includes(payload.consultationMode)) {
+    throw new ApiError(400, "The doctor does not offer this consultation mode.");
+  }
+
+  await releaseExpiredHolds();
+  const occupiedAppointment = await AppointmentModel.exists({
+    doctorId: doctor._id,
+    appointmentDate: payload.date,
+    startTime: payload.startTime,
+    status: { $in: ACTIVE_APPOINTMENT_STATUSES },
+  });
+  if (occupiedAppointment) throw new ApiError(409, "This appointment time is already booked.");
+  const identity = {
+    ...doctorSlotMatch(doctor._id),
+    date: payload.date,
+    startTime: payload.startTime,
+    endTime: payload.endTime,
+    consultationMode: payload.consultationMode,
+  };
+  const existing = await rawSlots().findOne(identity);
+  await ensureNoOverlap({
+    doctorId: doctor._id,
+    date: payload.date,
+    startTime: payload.startTime,
+    endTime: payload.endTime,
+    ...(existing ? { excludeId: String(existing._id) } : {}),
+  });
+  if (existing) {
+    const appointment = await AppointmentModel.exists({
+      slotId: existing._id,
+      status: { $in: ACTIVE_APPOINTMENT_STATUSES },
+    });
+    if (existing.isBooked || appointment) throw new ApiError(409, "This slot is already booked.");
+    const reactivated = await SlotModel.findOneAndUpdate(
+      { _id: existing._id, isBooked: false },
+      { $set: { isActive: true, fee: payload.fee, doctorUserId: doctor.userId } },
+      { new: true, runValidators: true },
+    );
+    if (!reactivated) throw new ApiError(409, "This slot is no longer available.");
+    return reactivated;
+  }
+  try {
+    return await SlotModel.create({ ...payload, doctorId: doctor._id, doctorUserId: doctor.userId });
+  } catch (error) {
+    if ((error as { code?: number }).code === 11000) {
+      throw new ApiError(409, "This slot already exists.");
+    }
+    throw error;
+  }
+}
+
+export async function updateAdminSlot(slotId: string, value: unknown) {
+  if (!Types.ObjectId.isValid(slotId)) throw new ApiError(400, "Invalid slot ID.");
+  const changes = readAdminSlotPayload(value, true);
+  await releaseExpiredHolds();
+  const slot = await SlotModel.findById(slotId);
+  if (!slot) throw new ApiError(404, "Slot not found.");
+  const activeAppointment = await AppointmentModel.exists({
+    $or: [
+      { slotId: slot._id },
+      { doctorId: slot.doctorId, appointmentDate: slot.date, startTime: slot.startTime },
+    ],
+    status: { $in: ACTIVE_APPOINTMENT_STATUSES },
+  });
+  if (slot.isBooked || activeAppointment) throw new ApiError(409, "Booked slots cannot be edited.");
+  const doctor = await DoctorModel.findById(slot.doctorId).select("userId verificationStatus consultationModes").lean();
+  if (!doctor) throw new ApiError(404, "The slot's doctor no longer exists.");
+  await assertSchedulableDoctor(doctor);
+  const next: SlotPayload = {
+    date: changes.date ?? slot.date,
+    startTime: changes.startTime ?? slot.startTime,
+    endTime: changes.endTime ?? slot.endTime,
+    consultationMode: changes.consultationMode ?? slot.consultationMode,
+    fee: changes.fee ?? slot.fee,
+  };
+  assertSlotPayload(next);
+  if (!doctor.consultationModes.includes(next.consultationMode)) {
+    throw new ApiError(400, "The doctor does not offer this consultation mode.");
+  }
+  await ensureNoOverlap({
+    doctorId: slot.doctorId,
+    date: next.date,
+    startTime: next.startTime,
+    endTime: next.endTime,
+    excludeId: slotId,
+  });
+  Object.assign(slot, next);
+  try {
+    await slot.save();
+  } catch (error) {
+    if ((error as { code?: number }).code === 11000) {
+      throw new ApiError(409, "This slot overlaps with an existing availability slot.");
+    }
+    throw error;
+  }
+  return slot.toObject();
+}
+
+export async function deleteAdminSlot(slotId: string) {
+  if (!Types.ObjectId.isValid(slotId)) throw new ApiError(400, "Invalid slot ID.");
+  await releaseExpiredHolds();
+  const slot = await SlotModel.findById(slotId);
+  if (!slot) throw new ApiError(404, "Slot not found.");
+  const activeAppointment = await AppointmentModel.exists({
+    $or: [
+      { slotId: slot._id },
+      { doctorId: slot.doctorId, appointmentDate: slot.date, startTime: slot.startTime },
+    ],
+    status: { $in: ACTIVE_APPOINTMENT_STATUSES },
+  });
+  if (slot.isBooked || activeAppointment) {
+    throw new ApiError(409, "A slot with a booked appointment cannot be deleted.");
+  }
+  slot.isActive = false;
+  await slot.save();
 }
 
 export async function updateSlot(userId: string, slotId: string, payload: Partial<SlotPayload>) {

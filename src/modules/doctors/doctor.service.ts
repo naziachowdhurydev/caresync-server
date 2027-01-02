@@ -4,6 +4,7 @@ import { DoctorDocument, DoctorModel } from "./doctor.model.js";
 import { DepartmentModel } from "../departments/department.model.js";
 import { SlotModel } from "../slots/slot.model.js";
 import { isSlotInPast, todayInDhaka } from "../../utils/dateTime.js";
+import { PlatformSettingsModel } from "../admin/platform-settings.model.js";
 
 export type DoctorGender = "MALE" | "FEMALE" | "OTHER";
 
@@ -217,6 +218,7 @@ export async function getDoctorByUserId(userId: string) {
 
 export interface UpsertDoctorProfilePayload {
   name?: string;
+  phone?: string;
   gender?: DoctorGender;
   departmentId: string;
   specialties?: string[];
@@ -243,6 +245,7 @@ function parseDoctorProfilePayload(input: unknown): UpsertDoctorProfilePayload {
   const body = input as Record<string, unknown>;
   const allowedFields = new Set([
     "name",
+    "phone",
     "gender",
     "departmentId",
     "specialties",
@@ -328,6 +331,7 @@ function parseDoctorProfilePayload(input: unknown): UpsertDoctorProfilePayload {
 
   return {
     name: optionalText("name", 100),
+    phone: optionalText("phone", 40),
     gender,
     departmentId,
     specialties: stringList("specialties", 20),
@@ -343,14 +347,25 @@ function parseDoctorProfilePayload(input: unknown): UpsertDoctorProfilePayload {
   };
 }
 
-export async function upsertMyDoctorProfile(user: { id: string; email: string; name: string; image?: string | null }, input: unknown) {
+export async function upsertMyDoctorProfile(
+  user: { id: string; email: string; name: string; image?: string | null; phone?: string | null },
+  input: unknown,
+) {
   const payload = parseDoctorProfilePayload(input);
-  const department = await DepartmentModel.findById(payload.departmentId).lean();
-  if (!department) throw new ApiError(400, "Invalid department.");
+  const [department, settings] = await Promise.all([
+    DepartmentModel.findOne({ _id: payload.departmentId, isActive: true }).lean(),
+    PlatformSettingsModel.findOne({ key: "platform" }).select("maxConsultationFee").lean(),
+  ]);
+  if (!department) throw new ApiError(400, "Select an active department.");
+  const maximumFee = settings?.maxConsultationFee ?? 100000;
+  if (payload.consultationFee > maximumFee) {
+    throw new ApiError(400, `Consultation fee cannot exceed BDT ${maximumFee.toLocaleString()}.`);
+  }
 
   const update = {
     userId: user.id,
     name: payload.name?.trim() || user.name,
+    phone: payload.phone?.trim() || user.phone || undefined,
     ...(payload.gender ? { gender: payload.gender } : {}),
     email: user.email,
     image: payload.image?.trim() || user.image || undefined,
@@ -373,9 +388,21 @@ export async function upsertMyDoctorProfile(user: { id: string; email: string; n
 
   const existing = await DoctorModel.findOne({ userId: user.id });
   if (existing) {
+    const feeChanged = existing.consultationFee !== update.consultationFee;
     Object.assign(existing, update);
     // keep verification status unless admin changed it
     await existing.save();
+    if (feeChanged) {
+      await SlotModel.collection.updateMany(
+        {
+          doctorId: { $in: [existing._id, String(existing._id)] },
+          date: { $gte: todayInDhaka() },
+          isActive: true,
+          isBooked: false,
+        },
+        { $set: { fee: update.consultationFee }, $currentDate: { updatedAt: true } },
+      );
+    }
     return existing.toObject();
   }
 

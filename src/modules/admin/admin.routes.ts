@@ -426,6 +426,13 @@ adminRouter.post(
     if (!Types.ObjectId.isValid(body.departmentId)) {
       throw new ApiError(400, "Invalid department.");
     }
+    const platformSettings = await PlatformSettingsModel.findOne({ key: "platform" })
+      .select("maxConsultationFee")
+      .lean();
+    const maximumFee = platformSettings?.maxConsultationFee ?? 100000;
+    if ((body.consultationFee ?? 0) > maximumFee) {
+      throw new ApiError(400, `Consultation fee cannot exceed BDT ${maximumFee.toLocaleString()}.`);
+    }
     const department = await DepartmentModel.findById(body.departmentId).lean();
     if (!department) throw new ApiError(404, "Department not found.");
     if (!department.isActive) throw new ApiError(409, "Choose an active department for the doctor profile.");
@@ -471,6 +478,15 @@ adminRouter.patch(
     if (!Types.ObjectId.isValid(req.params.id)) throw new ApiError(400, "Invalid doctor ID.");
     const body = parseDoctorPayload(req.body);
     if (!Object.keys(body).length) throw new ApiError(400, "No doctor fields were provided.");
+    if (body.consultationFee !== undefined) {
+      const platformSettings = await PlatformSettingsModel.findOne({ key: "platform" })
+        .select("maxConsultationFee")
+        .lean();
+      const maximumFee = platformSettings?.maxConsultationFee ?? 100000;
+      if (body.consultationFee > maximumFee) {
+        throw new ApiError(400, `Consultation fee cannot exceed BDT ${maximumFee.toLocaleString()}.`);
+      }
+    }
     const update: Record<string, unknown> = {};
     if (body.name !== undefined) update.name = body.name.trim();
     if (body.email !== undefined) update.email = body.email.trim().toLowerCase();
@@ -816,6 +832,66 @@ adminRouter.patch(
       statusCode: 200,
       message: "Service fee updated for future appointments",
       data: { serviceFee: settings.serviceFee },
+    });
+  }),
+);
+
+adminRouter.get(
+  "/settings/consultation-fee-limit",
+  asyncHandler(async (_req, res) => {
+    const settings = await PlatformSettingsModel.findOneAndUpdate(
+      { key: "platform" },
+      { $setOnInsert: { serviceFee: 0, maxConsultationFee: 100000 } },
+      { new: true, upsert: true, setDefaultsOnInsert: true },
+    ).lean();
+    sendResponse({
+      res,
+      statusCode: 200,
+      message: "Consultation fee limit retrieved successfully",
+      data: { maxConsultationFee: settings.maxConsultationFee },
+    });
+  }),
+);
+
+adminRouter.patch(
+  "/settings/consultation-fee-limit",
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const body = requestObject(req.body);
+    const unknown = Object.keys(body).find((key) => key !== "maxConsultationFee");
+    if (unknown) throw new ApiError(400, `Field "${unknown}" is not allowed.`);
+    if (
+      typeof body.maxConsultationFee !== "number" ||
+      !Number.isFinite(body.maxConsultationFee) ||
+      body.maxConsultationFee < 0 ||
+      body.maxConsultationFee > 1_000_000
+    ) {
+      throw new ApiError(400, "Maximum consultation fee must be between BDT 0 and BDT 1,000,000.");
+    }
+    const maximumFee = Math.round(body.maxConsultationFee * 100) / 100;
+    const [overLimitDoctor, overLimitSlot] = await Promise.all([
+      DoctorModel.exists({ consultationFee: { $gt: maximumFee } }),
+      SlotModel.exists({ isActive: true, isBooked: false, fee: { $gt: maximumFee } }),
+    ]);
+    if (overLimitDoctor || overLimitSlot) {
+      throw new ApiError(409, "The limit cannot be lowered below a doctor's fee or an available slot fee.");
+    }
+    const settings = await PlatformSettingsModel.findOneAndUpdate(
+      { key: "platform" },
+      { $set: { maxConsultationFee: maximumFee } },
+      { new: true, upsert: true, setDefaultsOnInsert: true, runValidators: true },
+    ).lean();
+    await AdminAuditModel.create({
+      adminId: req.user!.id,
+      adminEmail: req.user!.email,
+      action: "UPDATE",
+      entity: "platform_settings",
+      entityId: "consultation_fee_limit",
+    });
+    sendResponse({
+      res,
+      statusCode: 200,
+      message: "Maximum consultation fee updated",
+      data: { maxConsultationFee: settings.maxConsultationFee },
     });
   }),
 );

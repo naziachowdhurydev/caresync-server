@@ -8,7 +8,9 @@ import {
   getAppointmentById,
   listAllAppointments,
   listDoctorAppointments,
+  listDoctorPatients,
   listMyAppointments,
+  markAppointmentArrived,
   updateAppointmentStatus,
 } from "./appointment.service.js";
 
@@ -25,6 +27,25 @@ export const getMyAppointments = asyncHandler(async (req: AuthenticatedRequest, 
 export const getDoctorQueue = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   const data = await listDoctorAppointments(req.user!.id);
   sendResponse({ res, statusCode: 200, message: "Appointments retrieved successfully", data });
+});
+
+export const getDoctorPatients = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const page = positiveInteger(req.query.page, 1, 1_000_000);
+  const limit = positiveInteger(req.query.limit, 20, 100);
+  const search = queryValue(req.query.search).slice(0, 100);
+  const result = await listDoctorPatients({
+    doctorUserId: req.user!.id,
+    page,
+    limit,
+    ...(search ? { search } : {}),
+  });
+  sendResponse({
+    res,
+    statusCode: 200,
+    message: "Doctor patients retrieved successfully",
+    data: result.data,
+    meta: result.meta,
+  });
 });
 
 function queryValue(value: unknown): string {
@@ -95,10 +116,19 @@ export const getAppointment = asyncHandler(async (req: AuthenticatedRequest, res
 });
 
 export const patchAppointmentStatus = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  if (req.body?.cancellationReason !== undefined && typeof req.body.cancellationReason !== "string") {
+    throw new ApiError(400, "Cancellation reason must be a string.");
+  }
   const data = await updateAppointmentStatus({
     appointmentId: req.params.id,
     actor: req.user!,
     status: req.body?.status,
+    cancellationReason: req.body?.cancellationReason,
   });
   sendResponse({ res, statusCode: 200, message: "Appointment updated successfully", data });
+});
+
+export const patchAppointmentArrival = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
+  const data = await markAppointmentArrived(req.params.id, req.user!);
+  sendResponse({ res, statusCode: 200, message: "Patient arrival recorded successfully", data });
 });

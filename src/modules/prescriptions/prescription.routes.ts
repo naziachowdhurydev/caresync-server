@@ -24,11 +24,38 @@ prescriptionRouter.post(
       diagnosis?: string;
       medications?: Array<{ name: string; dosage: string; frequency: string; duration: string }>;
       instructions?: string;
+      consultationNotes?: string;
       followUpDate?: string;
     };
     if (!body.appointmentId) throw new ApiError(400, "Appointment ID is required.");
     if (!body.diagnosis?.trim()) throw new ApiError(400, "Diagnosis is required.");
-    const meds = (body.medications ?? []).filter((m) => m?.name && m?.dosage && m?.frequency && m?.duration);
+    if (body.diagnosis.trim().length > 1000) throw new ApiError(400, "Diagnosis must be 1000 characters or less.");
+    if (body.instructions && body.instructions.length > 2000) throw new ApiError(400, "Instructions must be 2000 characters or less.");
+    if (body.consultationNotes && body.consultationNotes.length > 5000) {
+      throw new ApiError(400, "Consultation notes must be 5000 characters or less.");
+    }
+    if ((body.medications ?? []).length > 30) throw new ApiError(400, "A prescription can contain up to 30 medications.");
+    const meds = (body.medications ?? []).map((medication) => {
+      if (
+        !medication ||
+        typeof medication.name !== "string" ||
+        !medication.name.trim() ||
+        typeof medication.dosage !== "string" ||
+        !medication.dosage.trim() ||
+        typeof medication.frequency !== "string" ||
+        !medication.frequency.trim() ||
+        typeof medication.duration !== "string" ||
+        !medication.duration.trim()
+      ) {
+        throw new ApiError(400, "Every medication must include a name, dosage, frequency and duration.");
+      }
+      return {
+        name: medication.name.trim().slice(0, 150),
+        dosage: medication.dosage.trim().slice(0, 100),
+        frequency: medication.frequency.trim().slice(0, 100),
+        duration: medication.duration.trim().slice(0, 100),
+      };
+    });
     if (meds.length === 0) throw new ApiError(400, "At least one medication is required.");
 
     const appointment = await AppointmentModel.findById(body.appointmentId);
@@ -50,6 +77,7 @@ prescriptionRouter.post(
       diagnosis: body.diagnosis.trim(),
       medications: meds,
       instructions: body.instructions?.trim() || undefined,
+      consultationNotes: body.consultationNotes?.trim() || undefined,
       followUpDate: body.followUpDate?.trim() || undefined,
     };
 
@@ -58,6 +86,19 @@ prescriptionRouter.post(
       : await PrescriptionModel.create(payload);
 
     sendResponse({ res, statusCode: 201, message: "Prescription saved successfully", data });
+  }),
+);
+
+prescriptionRouter.get(
+  "/doctor/mine",
+  authenticate,
+  authorize("OPERATOR"),
+  requireVerifiedOperator,
+  asyncHandler(async (req: AuthenticatedRequest, res) => {
+    const doctor = await DoctorModel.findOne({ userId: req.user!.id }).select("_id").lean();
+    if (!doctor) throw new ApiError(404, "Doctor profile not found.");
+    const data = await PrescriptionModel.find({ doctorId: doctor._id }).sort({ createdAt: -1 }).lean();
+    sendResponse({ res, statusCode: 200, message: "Doctor prescriptions retrieved successfully", data });
   }),
 );
 
@@ -79,7 +120,11 @@ prescriptionRouter.get(
     const data = await PrescriptionModel.findOne({ appointmentId: req.params.appointmentId }).lean();
     if (!data) throw new ApiError(404, "Prescription not found.");
     const isOwner = data.patientId === req.user!.id;
-    const isDoctor = req.user!.role === "OPERATOR";
+    const isDoctor =
+      req.user!.role === "OPERATOR" &&
+      data.doctorId &&
+      String(data.doctorId) ===
+        String((await DoctorModel.findOne({ userId: req.user!.id }).select("_id").lean())?._id);
     const isAdmin = req.user!.role === "ADMIN";
     if (!isOwner && !isDoctor && !isAdmin) throw new ApiError(403, "Not allowed.");
     sendResponse({ res, statusCode: 200, message: "Prescription retrieved successfully", data });
@@ -127,6 +172,12 @@ prescriptionRouter.get(
       doc.fontSize(13).text("Instructions", { underline: true });
       doc.moveDown(0.5);
       doc.fontSize(11).text(data.instructions);
+    }
+    if (data.consultationNotes) {
+      doc.moveDown();
+      doc.fontSize(13).text("Consultation notes", { underline: true });
+      doc.moveDown(0.5);
+      doc.fontSize(11).text(data.consultationNotes);
     }
     doc.moveDown(2);
     doc.fontSize(9).fillColor("#555555").text("This document is generated for informational continuity of care and is not a substitute for emergency services.", { align: "center" });

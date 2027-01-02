@@ -10,6 +10,7 @@ export interface PrescriptionDocument {
   diagnosis: string;
   medications: Array<{ name: string; dosage: string; frequency: string; duration: string }>;
   instructions?: string;
+  consultationNotes?: string;
   followUpDate?: string;
   createdAt: Date;
   updatedAt: Date;
@@ -33,6 +34,7 @@ const prescriptionSchema = new Schema<PrescriptionDocument>(
       },
     ],
     instructions: { type: String },
+    consultationNotes: { type: String, maxlength: 5000 },
     followUpDate: { type: String },
   },
   { timestamps: true },

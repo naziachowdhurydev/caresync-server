@@ -213,6 +213,9 @@ export async function createAppointment(user: AuthUser, payload: CreateAppointme
       status: "PENDING_PAYMENT",
       paymentStatus: "PENDING",
       totalAmount: amounts.totalAmount,
+      consultationFee: amounts.consultationFee,
+      platformFee: amounts.serviceFee,
+      doctorEarnings: amounts.consultationFee,
       bookingReference,
       transactionId,
       paymentReference: bookingReference,
@@ -277,10 +280,72 @@ export async function listDoctorAppointments(doctorUserId: string) {
   return AppointmentModel.find({
     doctorUserId,
     paymentStatus: "PAID",
-    status: { $in: ["PENDING", "CONFIRMED", "IN_PROGRESS", "COMPLETED"] },
+    status: { $in: ["PENDING", "CONFIRMED", "IN_PROGRESS", "COMPLETED", "CANCELLED"] },
   })
     .sort({ appointmentDate: 1, startTime: 1 })
     .lean();
+}
+
+export async function listDoctorPatients(params: {
+  doctorUserId: string;
+  page: number;
+  limit: number;
+  search?: string;
+}) {
+  const doctor = await DoctorModel.findOne({ userId: params.doctorUserId }).select("_id").lean();
+  if (!doctor) throw new ApiError(404, "Doctor profile not found.");
+
+  const filter: Record<string, unknown> = {
+    doctorId: doctor._id,
+    paymentStatus: "PAID",
+  };
+  if (params.search) {
+    const escaped = params.search.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const expression = new RegExp(escaped, "i");
+    filter.$or = [{ patientName: expression }, { patientEmail: expression }];
+  }
+
+  const [patientIds, data] = await Promise.all([
+    AppointmentModel.distinct("patientId", filter),
+    AppointmentModel.aggregate([
+      { $match: filter },
+      { $sort: { appointmentDate: -1, startTime: -1 } },
+      {
+        $group: {
+          _id: "$patientId",
+          name: { $first: "$patientName" },
+          email: { $first: "$patientEmail" },
+          latestAppointmentDate: { $first: "$appointmentDate" },
+          appointmentCount: { $sum: 1 },
+          appointments: {
+            $push: {
+              _id: "$_id",
+              bookingReference: "$bookingReference",
+              appointmentDate: "$appointmentDate",
+              startTime: "$startTime",
+              endTime: "$endTime",
+              status: "$status",
+              consultationMode: "$consultationMode",
+              symptoms: "$symptoms",
+            },
+          },
+        },
+      },
+      { $project: { name: 1, email: 1, appointmentCount: 1, appointments: { $slice: ["$appointments", 10] } } },
+      { $sort: { latestAppointmentDate: -1, name: 1 } },
+      { $skip: (params.page - 1) * params.limit },
+      { $limit: params.limit },
+    ]),
+  ]);
+  return {
+    data,
+    meta: {
+      page: params.page,
+      limit: params.limit,
+      total: patientIds.length,
+      totalPages: Math.ceil(patientIds.length / params.limit),
+    },
+  };
 }
 
 export interface AdminAppointmentFilters {
@@ -372,11 +437,16 @@ export async function updateAppointmentStatus(params: {
   }
 
   if (nextStatus === "CANCELLED") {
+    const reason = cancellationReason?.trim();
+    if (actor.role === "OPERATOR" && (!reason || reason.length > 500)) {
+      throw new ApiError(400, "A cancellation reason of at most 500 characters is required.");
+    }
+    if (reason && reason.length > 500) throw new ApiError(400, "Cancellation reason must be 500 characters or less.");
     if (appointment.status === "COMPLETED" || appointment.status === "CANCELLED") {
       throw new ApiError(409, "Appointment cannot be cancelled in its current state.");
     }
     appointment.status = "CANCELLED";
-    if (cancellationReason) appointment.cancellationReason = cancellationReason;
+    if (reason) appointment.cancellationReason = reason;
     if (appointment.paymentStatus === "PENDING") {
       appointment.paymentStatus = "CANCELLED";
     }
@@ -414,6 +484,35 @@ export async function updateAppointmentStatus(params: {
   appointment.status = nextStatus;
   await appointment.save();
   return appointment.toObject();
+}
+
+export async function markAppointmentArrived(appointmentId: string, actor: AuthUser) {
+  if (actor.role !== "OPERATOR") throw new ApiError(403, "Only the assigned doctor can mark arrival.");
+  if (!Types.ObjectId.isValid(appointmentId)) throw new ApiError(404, "Appointment not found.");
+  const appointment = await AppointmentModel.findById(appointmentId);
+  if (!appointment) throw new ApiError(404, "Appointment not found.");
+  if (appointment.doctorUserId !== actor.id) {
+    throw new ApiError(403, "You can only manage appointments assigned to you.");
+  }
+  if (appointment.patientArrivedAt) return appointment.toObject();
+  if (appointment.status !== "CONFIRMED" || appointment.paymentStatus !== "PAID") {
+    throw new ApiError(409, "Only paid confirmed appointments can be marked as arrived.");
+  }
+  const updated = await AppointmentModel.findOneAndUpdate(
+    {
+      _id: appointment._id,
+      doctorUserId: actor.id,
+      status: "CONFIRMED",
+      paymentStatus: "PAID",
+      patientArrivedAt: { $exists: false },
+    },
+    { $set: { patientArrivedAt: new Date() } },
+    { new: true },
+  );
+  if (updated) return updated.toObject();
+  const current = await AppointmentModel.findById(appointment._id);
+  if (current?.doctorUserId === actor.id && current.patientArrivedAt) return current.toObject();
+  throw new ApiError(409, "Appointment changed before arrival could be recorded.");
 }
 
 export async function updateAdminAppointment(params: {

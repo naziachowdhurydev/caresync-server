@@ -7,6 +7,7 @@ import {
   getDoctorsByDepartment,
   getFeaturedDoctors,
   getMyDoctorProfile,
+  getMyDoctorFeeLimit,
   upsertMyDoctorProfileHandler,
 } from "./doctor.controller.js";
 
@@ -17,4 +18,5 @@ doctorRouter.get("/featured", getFeaturedDoctors);
 doctorRouter.get("/department/:slug", getDoctorsByDepartment);
 doctorRouter.get("/me/profile", authenticate, authorize("OPERATOR"), getMyDoctorProfile);
 doctorRouter.put("/me/profile", authenticate, authorize("OPERATOR"), upsertMyDoctorProfileHandler);
+doctorRouter.get("/me/fee-limit", authenticate, authorize("OPERATOR"), getMyDoctorFeeLimit);
 doctorRouter.get("/:id", getDoctor);

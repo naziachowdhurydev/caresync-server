@@ -6,7 +6,9 @@ import {
   getAppointment,
   getAppointmentsAdmin,
   getDoctorQueue,
+  getDoctorPatients,
   getMyAppointments,
+  patchAppointmentArrival,
   patchAppointmentStatus,
   postAppointment,
 } from "./appointment.controller.js";
@@ -17,6 +19,8 @@ appointmentRouter.use(authenticate, requireVerifiedOperator);
 appointmentRouter.post("/", authorize("USER"), postAppointment);
 appointmentRouter.get("/mine", authorize("USER"), getMyAppointments);
 appointmentRouter.get("/doctor/queue", authorize("OPERATOR"), getDoctorQueue);
+appointmentRouter.get("/doctor/patients", authorize("OPERATOR"), getDoctorPatients);
 appointmentRouter.get("/admin/all", authorize("ADMIN"), getAppointmentsAdmin);
+appointmentRouter.patch("/:id/arrival", authorize("OPERATOR"), patchAppointmentArrival);
 appointmentRouter.patch("/:id/status", authorize("USER", "OPERATOR", "ADMIN"), patchAppointmentStatus);
 appointmentRouter.get("/:id", getAppointment);

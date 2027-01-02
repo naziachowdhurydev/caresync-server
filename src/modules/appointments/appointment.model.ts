@@ -38,6 +38,10 @@ export interface AppointmentDocument {
   status: AppointmentStatus;
   paymentStatus: "PENDING" | "PAID" | "FAILED" | "CANCELLED" | "REFUNDED";
   totalAmount: number;
+  consultationFee?: number;
+  platformFee?: number;
+  doctorEarnings?: number;
+  patientArrivedAt?: Date;
   bookingReference?: string;
   transactionId?: string;
   paymentReference?: string;
@@ -77,6 +81,10 @@ const appointmentSchema = new Schema<AppointmentDocument>(
       index: true,
     },
     totalAmount: { type: Number, required: true, min: 0 },
+    consultationFee: { type: Number, min: 0 },
+    platformFee: { type: Number, min: 0 },
+    doctorEarnings: { type: Number, min: 0 },
+    patientArrivedAt: { type: Date },
     bookingReference: { type: String },
     transactionId: { type: String },
     paymentReference: { type: String },

@@ -12,6 +12,7 @@ import {
   upsertMyDoctorProfile,
 } from "./doctor.service.js";
 import { AuthenticatedRequest } from "../../types/index.js";
+import { PlatformSettingsModel } from "../admin/platform-settings.model.js";
 
 function readDoctorQuery(req: Request): DoctorQuery {
   const query: DoctorQuery = {};
@@ -80,9 +81,25 @@ export const getMyDoctorProfile = asyncHandler(async (req: AuthenticatedRequest,
   sendResponse({ res, statusCode: 200, message: "Doctor profile retrieved successfully", data });
 });
 
+export const getMyDoctorFeeLimit = asyncHandler(async (_req: AuthenticatedRequest, res: Response) => {
+  const settings = await PlatformSettingsModel.findOne({ key: "platform" }).select("maxConsultationFee").lean();
+  sendResponse({
+    res,
+    statusCode: 200,
+    message: "Consultation fee limit retrieved successfully",
+    data: { maxConsultationFee: settings?.maxConsultationFee ?? 100000 },
+  });
+});
+
 export const upsertMyDoctorProfileHandler = asyncHandler(async (req: AuthenticatedRequest, res: Response) => {
   const data = await upsertMyDoctorProfile(
-    { id: req.user!.id, email: req.user!.email, name: req.user!.name, image: req.user!.image },
+    {
+      id: req.user!.id,
+      email: req.user!.email,
+      name: req.user!.name,
+      image: req.user!.image,
+      phone: req.user!.phone,
+    },
     req.body,
   );
   sendResponse({ res, statusCode: 200, message: "Doctor profile saved successfully", data });
